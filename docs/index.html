@@ -1418,7 +1418,7 @@ const NLLB_CODES={en:'eng_Latn',ja:'jpn_Jpan',ko:'kor_Hang',zh:'zho_Hans',fr:'fr
 const SR=16000;
 const WEB_MAX_SEC=30*60;            // en el navegador el audio completo va a memoria: límite prudente
 const LANGS={auto:'Detectar idioma',en:'Inglés',pt:'Portugués',fr:'Francés',it:'Italiano',de:'Alemán',ja:'Japonés',ko:'Coreano',zh:'Chino',ru:'Ruso',ar:'Árabe',hi:'Hindi',nl:'Neerlandés',tr:'Turco',pl:'Polaco',uk:'Ucraniano',es:'Español'};
-const LANG_EXTRA={ja:'Japonés',ko:'Coreano',zh:'Chino',th:'Tailandés',vi:'Vietnamita',id:'Indonesio',ms:'Malayo',tl:'Tagalo',fa:'Persa',he:'Hebreo',el:'Griego',sv:'Sueco',da:'Danés',no:'Noruego',fi:'Finés',cs:'Checo',ro:'Rumano',hu:'Húngaro',ca:'Catalán',gl:'Gallego',eu:'Euskera',bn:'Bengalí',ta:'Tamil',ur:'Urdu'};
+const LANG_EXTRA={nn:'Noruego (nynorsk)',ja:'Japonés',ko:'Coreano',zh:'Chino',th:'Tailandés',vi:'Vietnamita',id:'Indonesio',ms:'Malayo',tl:'Tagalo',fa:'Persa',he:'Hebreo',el:'Griego',sv:'Sueco',da:'Danés',no:'Noruego',fi:'Finés',cs:'Checo',ro:'Rumano',hu:'Húngaro',ca:'Catalán',gl:'Gallego',eu:'Euskera',bn:'Bengalí',ta:'Tamil',ur:'Urdu'};
 const langName=c=>LANGS[c]||LANG_EXTRA[c]||c;
 const fmtTop=t=>(t||[]).slice(0,3).map(([k,v])=>`${langName(k)} ${Math.round(v*100)} %`).join(' · ');
 function topLangs(sum,n){return Object.entries(sum).map(([k,v])=>[k,v/Math.max(1,n)]).sort((a,b)=>b[1]-a[1])}
@@ -1907,7 +1907,7 @@ function friendlyErr(e){
   return 'No se pudieron generar los subtítulos. Detalle: '+m;
 }
 async function generateSubs(mode){            // mode: 'new' | 'resume'
-  W.off=false;W.prompt='';W.timed=0;W.info=null;
+  W.off=false;W.prompt='';W.timed=0;W.info=null;S.genStop=false;
   if(S.cmp&&S.cmp.running){toast('Espera a que termine la comparación (o detenla)');return}
   if(S.gen.running||!S.url)return;
   const prog=mode==='resume'?loadProgress():null;
@@ -1970,12 +1970,13 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
       glog(`tarea: ${task}${nllbSrc?' + traducción directa '+nllbSrc+'→español':needMT?' + traducción en→es':''} (${langName(l)})`)};
     setLang(lang);
     await aiCall({type:'free',what:o.q==='max'?'mt':'nllb'});   // un solo traductor en memoria a la vez
-    const recheck=o.src==='auto'; let voicedN=0, doubt=null, redone=false;
+    const recheck=o.src==='auto'; let voicedN=0, doubt=null, redone=false, mtChain=Promise.resolve();
     let n=0;
     while(true){
+      if(S.genStop)throw new Error('cancelado');   // «Pausar» aunque en ese instante no haya nada en proceso
       const w=queue.length?queue.shift():await win.next();
       if(!w)break;
-      const wd=w.audio.length/SR; n++;
+      const wd=w.audio.length/SR; n++; let job=null;
       if(rms(w.audio)>0.003){
         voicedN++;
         // Cada ~6 minutos con voz se vuelve a comprobar el idioma; si otro gana dos veces seguidas con claridad, se corrige
@@ -1983,7 +1984,7 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
           try{const r=await aiCall({type:'detect',model,audio:w.audio.slice()});const tp=r.top&&r.top[0];
             if(tp&&tp[0]!==lang&&tp[1]>=0.7){if(doubt===tp[0]){glog(`corrección de idioma en ${fmt(w.start)}: ${langName(lang)} → ${fmtTop(r.top)}`);setLang(tp[0]);S.gen.langTop=r.top;S.gen.langChanged=true;doubt=null;
               // Lo ya traducido con el idioma equivocado se rehace desde el comienzo (una sola vez, para no entrar en un ciclo)
-              if(!redone&&src.seek){redone=true;W.prompt='';S.subs=S.subs.filter(c=>c.end<=realStart+0.05);win.carry=new Float32Array(0);win.eof=false;win.t=await src.seek(realStart);queue.length=0;voicedN=0;
+              if(!redone&&src.seek){redone=true;W.prompt='';await mtChain;S.subs=S.subs.filter(c=>c.end<=realStart+0.05);win.carry=new Float32Array(0);win.eof=false;win.t=await src.seek(realStart);queue.length=0;voicedN=0;
                 glog(`se rehacen los subtítulos desde ${fmt(realStart)} con el idioma corregido`);setGen(`Idioma corregido a ${langName(lang).toLowerCase()}: rehaciendo desde el comienzo…`);renderTimeline();continue}}
               else doubt=tp[0]}
             else doubt=null;
@@ -1992,29 +1993,43 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
         setGen(`${needMT||nllbSrc?'Escuchando y traduciendo':'Escuchando'} (${langName(lang).toLowerCase()})…`);
         const t1=performance.now();
         const r=await aiCall({type:'asr',model,task,language:lang,audio:w.audio},[w.audio.buffer]);
-        let cues=chunksToCues(r,w.start,wd);
-        if(nllbSrc&&cues.length){
-          cues=groupSentences(cues);
-          const r2=await aiCall({type:'nllb',src:nllbSrc,texts:cues.map(c=>c.text)});
-          cues.forEach((c,j)=>{const tr=cleanText(r2.texts[j]);c.orig=c.text;if(tr)c.text=tr});
-        }
-        else if(needMT&&cues.length){
-          cues=groupSentences(cues);   // se traduce la frase completa, no pedazos sueltos
-          const r2=await aiCall({type:'mt',texts:cues.map(c=>c.text)});
-          cues.forEach((c,j)=>{const tr=cleanText(r2.texts[j]);c.orig=c.text;if(tr)c.text=tr});
-        }
-        cues=splitLong(cues);
-        const prev=S.subs[S.subs.length-1];
-        for(const c of cues){
-          if(prev&&prev.end>c.start)prev.end=Math.max(prev.start+0.3,c.start);
-          S.subs.push({id:uid(),start:+c.start.toFixed(2),end:+Math.min(S.dur,c.end).toFixed(2),text:c.text,orig:c.orig});
-        }
-        if(n<=3||n%10===0)glog(`parte ${n}: ${fmt(w.start)} (${wd.toFixed(0)} s) → ${cues.length} subtítulos en ${((performance.now()-t1)/1000).toFixed(1)} s`);
+        const tVoz=(performance.now()-t1)/1000;
+        const cues0=chunksToCues(r,w.start,wd), mtSrc=nllbSrc, mtOn=needMT, pn=n;
+        job=async()=>{
+          let cues=cues0; const t2=performance.now();
+          if(mtSrc&&cues.length){
+            cues=groupSentences(cues);
+            const r2=await aiCall({type:'nllb',src:mtSrc,texts:cues.map(c=>c.text)});
+            cues.forEach((c,j)=>{const tr=cleanText(r2.texts[j]);c.orig=c.text;if(tr)c.text=tr});
+          }
+          else if(mtOn&&cues.length){
+            cues=groupSentences(cues);   // se traduce la frase completa, no pedazos sueltos
+            const r2=await aiCall({type:'mt',texts:cues.map(c=>c.text)});
+            cues.forEach((c,j)=>{const tr=cleanText(r2.texts[j]);c.orig=c.text;if(tr)c.text=tr});
+          }
+          cues=splitLong(cues);
+          const prev=S.subs[S.subs.length-1];
+          for(const c of cues){
+            if(prev&&prev.end>c.start)prev.end=Math.max(prev.start+0.3,c.start);
+            S.subs.push({id:uid(),start:+c.start.toFixed(2),end:+Math.min(S.dur,c.end).toFixed(2),text:c.text,orig:c.orig});
+          }
+          if(pn<=30||pn%10===0)glog(`parte ${pn}: ${fmt(w.start)} (${wd.toFixed(0)} s) → ${cues.length} subtítulos · voz ${tVoz.toFixed(1)} s · traducción ${((performance.now()-t2)/1000).toFixed(1)} s`);
+        };
       }
-      S.gen.cursor=w.start+wd; S.gen.p=clamp(S.gen.cursor/S.dur,0,1);
-      saveProgress(); updGenUI(); notify();
-      if(n%3===0||n<=2){renderTimeline();draw()}
+      // Se guarda el avance solo cuando la parte quedó traducida, para no perder nada al pausar
+      const doneJob=job, upto=w.start+wd, pn2=n;
+      const prevChain=mtChain;
+      mtChain=prevChain.then(async()=>{
+        if(doneJob)await doneJob();
+        S.gen.cursor=upto; S.gen.p=clamp(S.gen.cursor/S.dur,0,1);
+        saveProgress(); updGenUI(); notify();
+        if(pn2%3===0||pn2<=2){renderTimeline();draw()}
+      });
+      mtChain.catch(()=>{});
+      await prevChain;   // como máximo una traducción pendiente mientras se escucha la parte siguiente
+      if(S.genStop)throw new Error('cancelado');
     }
+    await mtChain;
     S.subs=finalize(S.subs);
     if(!S.subs.length)throw new Error('No se reconoció voz en el video.');
     if(!S.subStyle)S.subStyle=defaultSubStyle();
@@ -2042,7 +2057,7 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
 }
 
 /* --- Diagnóstico: revisa cada pieza y deja el resultado en «Detalles técnicos» --- */
-const APP_BUILD='build-16';
+const APP_BUILD='build-17';
 async function runDiag(){
   const D=$('details'); if(D)D.open=true;
   const ok=(b,t)=>glog((b?'✔ ':'✘ ')+t);
@@ -2191,7 +2206,7 @@ SP.addEventListener('click',e=>{
   if(a==='gen'){if(loadProgress()&&!S.gen.confirm){clearProgress();S.gen.confirm=!!S.subs.length}generateSubs('new');return}
   if(a==='resume'){generateSubs('resume');return}
   if(a==='nogen'){S.gen.confirm=false;renderSubsTab();return}
-  if(a==='cancel'){killWorker();return}
+  if(a==='cancel'){S.genStop=true;killWorker();return}
   if(a==='srt'){saveSrt();return}
   if(a==='cmp'){compareQuality();return}
   if(a==='cmpstop'){if(S.cmp)S.cmp.running=false;killWorker(true,'detenido');return}
