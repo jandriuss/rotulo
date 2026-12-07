@@ -111,6 +111,15 @@ class RotuloBridge(private val activity: MainActivity) {
         }
     } catch (_: Exception) { "" }
 
+    // --- Motor de voz nativo (whisper.cpp) ---
+    @JavascriptInterface fun wInfo(): String = WhisperNative.info(activity)
+    @JavascriptInterface fun wPrepare(id: Int, model: String): String { WhisperNative.prepare(activity, id, model); return "ok" }
+    @JavascriptInterface fun wDetect(id: Int, b64: String): String { WhisperNative.detect(activity, id, b64); return "ok" }
+    @JavascriptInterface fun wAsr(id: Int, b64: String, lang: String, translate: Boolean, prompt: String, beam: Int): String {
+        WhisperNative.asr(activity, id, b64, lang, translate, prompt.ifEmpty { null }, beam); return "ok" }
+    @JavascriptInterface fun wCancel() = WhisperNative.cancel()
+    @JavascriptInterface fun wDeleteModels(): Int = WhisperNative.deleteModels(activity)
+
     // --- Ver la película en VLC / MX Player con los subtítulos cargados ---
     @JavascriptInterface
     fun playWithSubs(srtUri: String): String {

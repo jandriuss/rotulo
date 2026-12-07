@@ -1545,14 +1545,61 @@ async function getWorker(){
 }
 function aiSend(msg,transfer){return new Promise(async(res,rej)=>{try{const w=await getWorker();const id=++aiReq;aiPending.set(id,{res,rej});w.postMessage(Object.assign({id},msg),transfer||[])}catch(e){rej(e)}})}
 /* Si el motor con varios hilos falla, se reinicia con 1 hilo y se reintenta una vez */
+/* --- Motor de voz nativo (whisper.cpp en la app Android): usa los núcleos rápidos del procesador --- */
+const W={pending:new Map(),seq:0,model:null,prompt:'',off:false,info:null,timed:0};
+function wInfo(){if(!A())return null;try{return JSON.parse(andr('wInfo')||'null')}catch(e){return null}}
+function wUsable(){if(W.off||!A())return false;if(!W.info)W.info=wInfo();return !!(W.info&&W.info.available)}
+window.__wEvt=e=>{
+  if(!e)return;
+  if(e.type==='dl'){onModelProgress({stage:'asr',status:'progress',file:'whisper-'+e.model,loaded:e.loaded,total:e.total});return}
+  if(e.type==='log'){glog(e.msg);return}
+  const p=W.pending.get(e.id);if(!p)return;W.pending.delete(e.id);
+  if(e.type==='error')p.rej(new Error(e.msg||'error del motor nativo'));else p.res(e);
+};
+function wCall(method,...args){return new Promise((res,rej)=>{const id=++W.seq;W.pending.set(id,{res,rej});const r=andr(method,id,...args);if(r!=='ok'){W.pending.delete(id);rej(new Error('motor nativo: '+(r||'sin respuesta')))}})}
+function wCancelAll(why){andr('wCancel');W.pending.forEach(p=>p.rej(new Error(why||'cancelado')));W.pending.clear();W.prompt=''}
+function f32ToB64(a){
+  const i16=new Int16Array(a.length);for(let i=0;i<a.length;i++){const v=a[i];i16[i]=v<=-1?-32768:v>=1?32767:v*32767}
+  const u8=new Uint8Array(i16.buffer);let str='';for(let i=0;i<u8.length;i+=0x8000)str+=String.fromCharCode.apply(null,u8.subarray(i,i+0x8000));
+  return btoa(str);
+}
+async function wEnsure(model){
+  const name=/small/.test(model)?'small':'base';
+  if(W.model===name)return;
+  glog(`voz nativa: preparando el modelo ${name} (${W.info.threads} hilos de ${W.info.cores} núcleos)`);
+  await wCall('wPrepare',name); W.model=name;
+}
+async function nativeAi(msg){
+  await wEnsure(msg.model);
+  const b64=f32ToB64(msg.audio);
+  if(msg.type==='detect'){const r=await wCall('wDetect',b64);return {lang:r.top[0][0],top:r.top}}
+  const r=await wCall('wAsr',b64,msg.language||'',msg.task==='translate',W.prompt.slice(-200),1);
+  const res=r.res||{};
+  if(!res.ok)throw new Error('voz nativa: '+(res.error||'falló'));
+  const chunks=(res.segs||[]).map(x=>({timestamp:[x.t0,x.t1],text:x.text}));
+  const text=chunks.map(c=>c.text).join(' ').trim();
+  W.prompt=text?text.slice(-200):'';   // contexto para la siguiente parte: frases más coherentes
+  if(W.timed<3){W.timed++;glog(`voz nativa: ${(r.ms/1000).toFixed(1)} s para ${(msg.audio.length/SR).toFixed(0)} s de audio`)}
+  return {chunks,text};
+}
 async function aiCall(msg,transfer){
+  if((msg.type==='asr'||msg.type==='detect')&&wUsable()){
+    try{return await nativeAi(msg)}
+    catch(e){
+      if(/cancelado|detenido/.test(e.message))throw e;
+      glog('voz nativa falló ('+e.message+'); se usa el motor del navegador');W.off=true;W.model=null;
+    }
+  }
+  return aiCallJs(msg,transfer);
+}
+async function aiCallJs(msg,transfer){
   const backup=msg.audio?msg.audio.slice():null;
   try{return await aiSend(msg,transfer)}
   catch(e){
     if(/descarga detenida/.test(e.message)){
       if(dlStalls>4)throw new Error('La descarga del modelo de IA se detuvo varias veces. Revisa la conexión (mejor con wifi) y vuelve a tocar «Continuar»; lo ya descargado no se pierde.');
       if(backup)msg=Object.assign({},msg,{audio:backup});
-      return await aiCall(msg,backup?[backup.buffer]:[]);
+      return await aiCallJs(msg,backup?[backup.buffer]:[]);
     }
     if(/cancelado|fetch|network|NetworkError|Failed to load|Load failed|404|401|403/i.test(e.message)||forceSingle||aiThreads<=1)throw e;
     glog('falló con '+aiThreads+' hilos ('+e.message+'); reintento con 1 hilo');
@@ -1561,7 +1608,7 @@ async function aiCall(msg,transfer){
     return await aiSend(msg,backup?[backup.buffer]:[]);
   }
 }
-function killWorker(silent,why){if(aiWorker){aiWorker.terminate();aiWorker=null}aiPending.forEach(p=>p.rej(new Error(why||(silent?'reinicio':'cancelado'))));aiPending.clear()}
+function killWorker(silent,why){if(why!=='descarga detenida'&&W.pending.size)wCancelAll(why||(silent?'reinicio':'cancelado'));if(aiWorker){aiWorker.terminate();aiWorker=null}aiPending.forEach(p=>p.rej(new Error(why||(silent?'reinicio':'cancelado'))));aiPending.clear()}
 function onModelProgress(m){
   if(m.status==='progress'&&m.file){dlFiles[m.stage+m.file]={loaded:m.loaded,total:m.total};dlLast=Date.now()}
   if(m.status==='initiate')dlLast=Date.now();
@@ -1860,6 +1907,7 @@ function friendlyErr(e){
   return 'No se pudieron generar los subtítulos. Detalle: '+m;
 }
 async function generateSubs(mode){            // mode: 'new' | 'resume'
+  W.off=false;W.prompt='';W.timed=0;W.info=null;
   if(S.cmp&&S.cmp.running){toast('Espera a que termine la comparación (o detenla)');return}
   if(S.gen.running||!S.url)return;
   const prog=mode==='resume'?loadProgress():null;
@@ -1915,7 +1963,7 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
     S.gen.lang=lang;
     const same=o.tgt==='same';
     let task, needMT, nllbSrc=null;
-    const setLang=l=>{lang=l;S.gen.lang=l;
+    const setLang=l=>{lang=l;S.gen.lang=l;W.prompt='';
       nllbSrc=(o.q==='max'&&!same&&l!=='es'&&NLLB_CODES[l])||null;
       if(nllbSrc){task='transcribe';needMT=false}       // «Máxima»: se escribe en el idioma original y se traduce directo al español
       else{task=(same||l==='es'||l==='en')?'transcribe':'translate';needMT=!same&&l!=='es'}
@@ -1935,7 +1983,7 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
           try{const r=await aiCall({type:'detect',model,audio:w.audio.slice()});const tp=r.top&&r.top[0];
             if(tp&&tp[0]!==lang&&tp[1]>=0.7){if(doubt===tp[0]){glog(`corrección de idioma en ${fmt(w.start)}: ${langName(lang)} → ${fmtTop(r.top)}`);setLang(tp[0]);S.gen.langTop=r.top;S.gen.langChanged=true;doubt=null;
               // Lo ya traducido con el idioma equivocado se rehace desde el comienzo (una sola vez, para no entrar en un ciclo)
-              if(!redone&&src.seek){redone=true;S.subs=S.subs.filter(c=>c.end<=realStart+0.05);win.carry=new Float32Array(0);win.eof=false;win.t=await src.seek(realStart);queue.length=0;voicedN=0;
+              if(!redone&&src.seek){redone=true;W.prompt='';S.subs=S.subs.filter(c=>c.end<=realStart+0.05);win.carry=new Float32Array(0);win.eof=false;win.t=await src.seek(realStart);queue.length=0;voicedN=0;
                 glog(`se rehacen los subtítulos desde ${fmt(realStart)} con el idioma corregido`);setGen(`Idioma corregido a ${langName(lang).toLowerCase()}: rehaciendo desde el comienzo…`);renderTimeline();continue}}
               else doubt=tp[0]}
             else doubt=null;
@@ -1994,7 +2042,7 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
 }
 
 /* --- Diagnóstico: revisa cada pieza y deja el resultado en «Detalles técnicos» --- */
-const APP_BUILD='build-15';
+const APP_BUILD='build-16';
 async function runDiag(){
   const D=$('details'); if(D)D.open=true;
   const ok=(b,t)=>glog((b?'✔ ':'✘ ')+t);
@@ -2022,6 +2070,7 @@ async function runDiag(){
   }else glog('(no hay video abierto: abre el video con problemas y vuelve a tocar «Probar la app»)');
   try{const t=await resolveTjs();ok(true,'motor de IA: '+(t.wasm?'incluido en la app':'desde internet (CDN)'))}catch(e){ok(false,'motor de IA: '+e.message)}
   try{const r=await fetch('https://huggingface.co/onnx-community/whisper-base/resolve/main/config.json',{cache:'no-store'});ok(r.ok,'descarga de modelos (Hugging Face): HTTP '+r.status)}catch(e){ok(false,'descarga de modelos (Hugging Face): '+e.message)}
+  {const wi=wInfo();if(wi)ok(!!wi.available,`voz nativa (whisper.cpp): ${wi.available?`${wi.lib} · ${wi.threads} hilos de ${wi.cores} núcleos · modelos ${Object.entries(wi.models).map(([k,v])=>k+(v?' '+Math.round(v/1048576)+' MB':' no descargado')).join(', ')}${wi.loaded?' · cargado '+wi.loaded:''}`:'no disponible: '+(wi.error||'?')}`);if(wi&&wi.sys)glog('  '+wi.sys)}
   if(aiWorker)ok(true,'motor de IA ya estaba activo');
   else try{await new Promise((res,rej)=>{getWorker().then(w=>{const t=setTimeout(()=>rej(new Error('sin respuesta en 20 s')),20000);const h=e=>{if(e.data&&e.data.type==='info'){clearTimeout(t);w.removeEventListener('message',h);res()}};w.addEventListener('message',h)}).catch(rej)});ok(true,'motor de IA arranca')}catch(e){ok(false,'motor de IA arranca: '+e.message)}
   glog('===== fin del diagnóstico: toca «Copiar detalles» y pégalo en el chat =====');
