@@ -24,7 +24,7 @@ android {
         versionCode = 1
         versionName = "1.0"
         // Motor de voz nativo: solo para las arquitecturas que se publican
-        externalNativeBuild { cmake { abiFilters("arm64-v8a", "armeabi-v7a") } }
+        externalNativeBuild { cmake { abiFilters("arm64-v8a") } }  // los teléfonos de 32 bits usan el motor del navegador
     }
     externalNativeBuild {
         cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" }
