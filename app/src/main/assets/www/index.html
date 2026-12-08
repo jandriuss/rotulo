@@ -1554,7 +1554,7 @@ function wInfo(){if(!A())return null;try{return JSON.parse(andr('wInfo')||'null'
 function wUsable(){if(W.off||!A())return false;if(!W.info)W.info=wInfo();return !!(W.info&&W.info.available)}
 window.__wEvt=e=>{
   if(!e)return;
-  if(e.type==='dl'){onModelProgress({stage:'asr',status:'progress',file:'whisper-'+e.model,loaded:e.loaded,total:e.total});return}
+  if(e.type==='dl'){onModelProgress({stage:e.model==='llm'?'llm':'asr',status:'progress',file:'native-'+e.model,loaded:e.loaded,total:e.total});return}
   if(e.type==='log'){glog(e.msg);return}
   const p=W.pending.get(e.id);if(!p)return;W.pending.delete(e.id);
   if(e.type==='error')p.rej(new Error(e.msg||'error del motor nativo'));else p.res(e);
@@ -1643,7 +1643,7 @@ function onModelProgress(m){
   if(m.status==='done'&&m.file&&dlFiles[m.stage+m.file]){const f=dlFiles[m.stage+m.file];f.loaded=f.total}
   const fs=Object.entries(dlFiles).filter(([k])=>k.startsWith(m.stage)).map(([,v])=>v);
   const tot=fs.reduce((a,b)=>a+(b.total||0),0), ld=fs.reduce((a,b)=>a+(b.loaded||0),0);
-  const what=m.stage==='asr'?'el modelo de voz':m.stage==='nllb'?'el traductor «Máxima»':'el modelo de traducción', pc=tot>0?Math.floor(ld/tot*100):0;
+  const what=m.stage==='asr'?'el modelo de voz':m.stage==='llm'?'el modelo de lenguaje (mejora)':m.stage==='nllb'?'el traductor «Máxima»':'el modelo de traducción', pc=tot>0?Math.floor(ld/tot*100):0;
   // velocidad de descarga (promedio de los últimos segundos)
   const now=Date.now(); if(now-dlSpeed.t>=3000){if(dlSpeed.t&&ld>=dlSpeed.b)dlSpeed.v=(ld-dlSpeed.b)/((now-dlSpeed.t)/1000);dlSpeed.t=now;dlSpeed.b=ld}
   const step=Math.floor(pc/10)*10, key=m.stage;
@@ -2174,7 +2174,7 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
 }
 
 /* --- Diagnóstico: revisa cada pieza y deja el resultado en «Detalles técnicos» --- */
-const APP_BUILD='build-26';
+const APP_BUILD='build-27';
 async function runDiag(){
   const D=$('details'); if(D)D.open=true;
   const ok=(b,t)=>glog((b?'✔ ':'✘ ')+t);
