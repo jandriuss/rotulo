@@ -1618,7 +1618,22 @@ async function translateSafe(msg){
   let timer; const call=aiCall(msg); call.catch(()=>{});
   const lim=new Promise((_,rej)=>{timer=setTimeout(()=>rej(new Error('LENTA')),90000)});
   try{return await Promise.race([call,lim])}
-  catch(e){if(e.message!=='LENTA')throw e;glog('una traducción tardó más de 90 s: esa parte queda en inglés y se reinicia el traductor');restartJsWorker('traducción lenta');return null}
+  catch(e){
+    if(e.message!=='LENTA')throw e;
+    glog('una traducción tardó más de 90 s: se reinicia el traductor y se intenta frase por frase');
+    restartJsWorker('traducción lenta');
+    // Frase por frase con 30 s cada una: solo la frase problemática queda en inglés
+    const out=[];let fails=0;
+    for(const t of msg.texts){
+      const one=aiCall(Object.assign({},msg,{texts:[t]}));one.catch(()=>{});
+      let tm;const l2=new Promise((_,rej)=>{tm=setTimeout(()=>rej(new Error('LENTA')),30000)});
+      try{const r=await Promise.race([one,l2]);out.push(r.texts[0]||'')}
+      catch(e2){if(e2.message!=='LENTA')throw e2;fails++;out.push('');restartJsWorker('traducción lenta')}
+      finally{clearTimeout(tm)}
+    }
+    if(fails)glog(`${fails} frase(s) quedaron en inglés`);
+    return {texts:out};
+  }
   finally{clearTimeout(timer)}
 }
 function killWorker(silent,why){if(why!=='descarga detenida'&&W.pending.size)wCancelAll(why||(silent?'reinicio':'cancelado'));if(aiWorker){aiWorker.terminate();aiWorker=null}aiPending.forEach(p=>p.rej(new Error(why||(silent?'reinicio':'cancelado'))));aiPending.clear()}
@@ -2070,7 +2085,7 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
 }
 
 /* --- Diagnóstico: revisa cada pieza y deja el resultado en «Detalles técnicos» --- */
-const APP_BUILD='build-20';
+const APP_BUILD='build-21';
 async function runDiag(){
   const D=$('details'); if(D)D.open=true;
   const ok=(b,t)=>glog((b?'✔ ':'✘ ')+t);
