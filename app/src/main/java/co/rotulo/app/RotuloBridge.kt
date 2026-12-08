@@ -119,6 +119,11 @@ class RotuloBridge(private val activity: MainActivity) {
         WhisperNative.asr(activity, id, b64, lang, translate, prompt.ifEmpty { null }, beam); return "ok" }
     @JavascriptInterface fun wCancel() = WhisperNative.cancel()
     @JavascriptInterface fun wDeleteModels(): Int = WhisperNative.deleteModels(activity)
+    @JavascriptInterface fun lPrepare(id: Int): String { WhisperNative.llmPrepare(activity, id); return "ok" }
+    @JavascriptInterface fun lGenerate(id: Int, prompt: String, maxTokens: Int): String { WhisperNative.llmGenerate(activity, id, prompt, maxTokens); return "ok" }
+    @JavascriptInterface fun lCancel() = WhisperNative.llmCancel()
+    @JavascriptInterface fun lRelease() = WhisperNative.llmRelease()
+    @JavascriptInterface fun lDelete(): Boolean = WhisperNative.llmDelete(activity)
 
     // --- Ver la película en VLC / MX Player con los subtítulos cargados ---
     @JavascriptInterface

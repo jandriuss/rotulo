@@ -53,6 +53,14 @@ object WhisperNative {
     @Volatile private var ctxModel = ""
 
     /** Núcleos rápidos (en procesadores big.LITTLE usar los lentos empeora el tiempo). */
+    val fastCores: Int by lazy {
+        val n = Runtime.getRuntime().availableProcessors()
+        val freqs = (0 until n).mapNotNull { i ->
+            try { File("/sys/devices/system/cpu/cpu$i/cpufreq/cpuinfo_max_freq").readText().trim().toLong() } catch (_: Exception) { null }
+        }
+        val big = if (freqs.size == n && freqs.isNotEmpty()) freqs.count { it > freqs.minOrNull()!! } else 0
+        (if (big in 2..8) big else minOf(4, n)).coerceIn(1, 8)
+    }
     val threads: Int by lazy {
         val n = Runtime.getRuntime().availableProcessors()
         val freqs = (0 until n).mapNotNull { i ->
@@ -73,6 +81,7 @@ object WhisperNative {
         put("sys", if (available) try { nSystemInfo() } catch (_: Throwable) { "" } else "")
         val m = JSONObject(); MODELS.keys.forEach { k -> val f = modelFile(c, k); m.put(k, if (f.exists()) f.length() else 0) }
         put("models", m); put("loaded", ctxModel)
+        val lf = llmFile(c); put("llm", if (lf.exists()) lf.length() else 0); put("llmLoaded", llm != 0L); put("fast", fastCores)
     }.toString()
 
     fun cancel() { gen.incrementAndGet(); if (available) try { nCancel() } catch (_: Throwable) {} }
@@ -103,13 +112,13 @@ object WhisperNative {
         JSONObject().put("type", "ready").put("model", name)
     }
 
-    private fun download(c: MainActivity, name: String, dest: File) {
+    private fun download(c: MainActivity, name: String, dest: File, url: String = HF + (MODELS[name] ?: name)) {
         val part = File(dest.path + ".part")
         var lastErr: Exception? = null
         for (attempt in 1..6) {
             try {
                 var have = if (part.exists()) part.length() else 0L
-                val conn = (URL(HF + (MODELS[name] ?: name)).openConnection() as HttpURLConnection).apply {
+                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                     instanceFollowRedirects = true; connectTimeout = 20000; readTimeout = 30000
                     if (have > 0) setRequestProperty("Range", "bytes=$have-")
                 }
@@ -161,6 +170,36 @@ object WhisperNative {
         val raw = String(nTranscribe(ctx, pcm(b64), lang, translate, prompt, threads, beam), Charsets.UTF_8)
         JSONObject().put("type", "asr").put("res", JSONObject(raw)).put("ms", System.currentTimeMillis() - t)
     }
+
+    // --- Modelo de lenguaje (Qwen 2.5 3B, llama.cpp) para mejorar la traducción con contexto ---
+    private const val LLM_URL = "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf"
+    @Volatile private var llm = 0L
+    fun llmFile(c: Context) = File(File(c.filesDir, "llm").apply { mkdirs() }, "qwen2.5-3b-instruct-q4_k_m.gguf")
+
+    fun llmPrepare(c: MainActivity, id: Int) = run(c, id) {
+        if (!available) throw IllegalStateException("motor nativo no disponible: $loadError")
+        val f = llmFile(c)
+        if (!f.exists()) download(c, "llm", f, LLM_URL)
+        if (llm == 0L) {
+            val t = System.currentTimeMillis()
+            llm = LlmNative.nInit(f.absolutePath, 4096, fastCores)
+            if (llm == 0L) { f.delete(); throw IOException("el modelo de lenguaje no se pudo abrir (se borró; vuelve a intentar)") }
+            c.pushJs("__wEvt", JSONObject().put("type", "log").put("msg", "mejora: modelo de lenguaje cargado en ${System.currentTimeMillis() - t} ms · $fastCores hilos").toString())
+        }
+        JSONObject().put("type", "ready").put("model", "llm")
+    }
+
+    fun llmGenerate(c: MainActivity, id: Int, prompt: String, maxTokens: Int) = run(c, id) {
+        if (llm == 0L) throw IllegalStateException("modelo de lenguaje no cargado")
+        val t = System.currentTimeMillis()
+        val out = String(LlmNative.nGenerate(llm, prompt.toByteArray(Charsets.UTF_8), maxTokens, 0f), Charsets.UTF_8)
+        if (out.startsWith("ERR:")) throw IOException("modelo de lenguaje: " + out.substring(4))
+        JSONObject().put("type", "llm").put("text", out).put("ms", System.currentTimeMillis() - t)
+    }
+
+    fun llmCancel() { gen.incrementAndGet(); if (available) try { LlmNative.nCancel() } catch (_: Throwable) {} }
+    fun llmRelease() { exec.execute { if (llm != 0L) { LlmNative.nFree(llm); llm = 0L } } }
+    fun llmDelete(c: Context): Boolean { llmCancel(); llmRelease(); exec.execute { llmFile(c).delete() }; return true }
 
     fun deleteModels(c: Context): Int {
         cancel()

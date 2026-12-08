@@ -1895,6 +1895,94 @@ async function deleteMaxModel(){
   S.cmp=null;toast(n?'Se borró el traductor «Máxima»':'No había archivos de «Máxima» guardados');renderSubsTab();
 }
 
+/* --- Segunda pasada: un modelo de lenguaje en el celular relee la traducción completa y la corrige con sentido --- */
+S.imp={running:false};
+const IMP_BLOCK=10, IMP_CTX_BEFORE=4, IMP_CTX_AFTER=3;
+function impUsable(){if(!A())return false;const i=wInfo();return !!(i&&i.available)}
+function impAuto(){try{return localStorage.getItem('rotulo:impauto')!=='0'}catch(e){return true}}
+function impCounts(){const all=S.subs.filter(c=>c.orig);return {total:all.length,done:all.filter(c=>c.imp).length}}
+function renderImp(){
+  if(!impUsable()||!S.subs.some(c=>c.orig))return '';
+  const st=S.imp, k=impCounts();
+  let h=`<div class="sect"><h4>Mejorar la traducción (darle sentido)</h4>
+    <p class="note">Un modelo de lenguaje en tu celular relee los subtítulos ya hechos, junto con las frases de antes y de después, y reescribe cada línea en español natural. No usa internet ni filtros. La primera vez descarga unos 2 GB (mejor con wifi). Tarda bastante: puedes ver la película con los subtítulos actuales mientras tanto.</p>`;
+  if(st.running)h+=`<div class="stage" id="impMsg">${esc(st.msg||'')}</div><div class="bar"><i id="impBar" style="width:${k.total?Math.round(k.done/k.total*100):0}%"></i></div><div class="dl" id="genDl"></div><button class="btn sm" data-sa="impstop">Pausar</button>`;
+  else{
+    if(st.err)h+=`<div class="err">${esc(st.err)}</div>`;
+    h+=`<p class="note">${k.done?`Mejoradas ${k.done} de ${k.total} líneas.`:`${k.total} líneas por mejorar.`}</p>`;
+    if(k.done<k.total)h+=`<button class="btn primary" data-sa="imp">${k.done?'Continuar mejora':'Mejorar traducción'}</button> `;
+    if(k.done)h+=`<button class="btn sm" data-sa="impundo">Volver a la traducción anterior</button>`;
+  }
+  h+=`<label class="switch" style="margin-top:8px"><span>Mejorar automáticamente al terminar los subtítulos</span><input type="checkbox" data-sa="impauto" ${impAuto()?'checked':''}></label></div>`;
+  return h;
+}
+function impMsg(m){S.imp.msg=m;const el=$('#impMsg');if(el)el.textContent=m;const k=impCounts(),b=$('#impBar');if(b&&k.total)b.style.width=Math.round(k.done/k.total*100)+'%'}
+function impPrompt(lang,before,block,after){
+  const L=langName(lang||'').toLowerCase()||'otro idioma';
+  const sys=`Eres un traductor y subtitulador profesional. Te paso subtítulos de una película hablada en ${L}. Cada línea trae lo que se dijo (en el idioma original o traducido al inglés por una máquina, a veces con errores) y una traducción automática al español que suele ser literal o torpe. Reescribe cada línea en español latinoamericano natural, como lo diría de verdad esa persona en esa escena, usando las líneas de antes y de después para entender el sentido. Corrige errores evidentes de la máquina. No resumas, no censures ni suavices lo que se dice, no agregues explicaciones ni notas. Responde solo con las líneas numeradas, una por cada línea, en el formato «N. texto».`;
+  let u='';
+  if(before.length)u+='Líneas anteriores (ya corregidas, solo como contexto):\n'+before.map(c=>'- '+c.text).join('\n')+'\n\n';
+  u+='Líneas a corregir:\n'+block.map((c,i)=>`${i+1}. Dicho: ${c.orig} | Español: ${c.text}`).join('\n')+'\n\n';
+  if(after.length)u+='Líneas siguientes (solo como contexto, no las corrijas):\n'+after.map(c=>'- Dicho: '+c.orig).join('\n')+'\n\n';
+  u+=`Responde solo con las líneas 1 a ${block.length} corregidas.`;
+  return `<|im_start|>system\n${sys}<|im_end|>\n<|im_start|>user\n${u}<|im_end|>\n<|im_start|>assistant\n`;
+}
+function impParse(txt,n){
+  const out=new Array(n).fill(null);
+  for(const line of String(txt||'').split(/\n+/)){
+    const m=line.match(/^\s*(\d{1,2})\s*[.)\-:]\s*(.+)$/);if(!m)continue;
+    const i=+m[1]-1;if(i<0||i>=n||out[i])continue;
+    let t=m[2].replace(/^(Español|ES|Spanish)\s*:\s*/i,'').replace(/^(Dicho:.*?\|\s*)/i,'').replace(/^["«“]|["»”]$/g,'').trim();
+    if(t)out[i]=t;
+  }
+  return out;
+}
+async function improveSubs(){
+  if(S.imp.running||S.gen.running||!S.subs.length)return;
+  const lang=(S.gen.done&&S.gen.done.lang)||(loadProgress()||{}).lang||S.genOpts.src;
+  S.imp={running:true,msg:'Preparando el modelo de lenguaje…',t0:performance.now(),n0:impCounts().done};S.impStop=false;renderSubsTab();
+  andr('workStart','Mejorando la traducción de '+S.name);
+  glog('===== mejora de la traducción (modelo de lenguaje) =====');
+  try{
+    await wCall('lPrepare');
+    const list=S.subs.filter(c=>c.orig);
+    let i=list.findIndex(c=>!c.imp);
+    while(i>=0&&i<list.length){
+      if(S.impStop)throw new Error('cancelado');
+      const block=list.slice(i,i+IMP_BLOCK), before=list.slice(Math.max(0,i-IMP_CTX_BEFORE),i), after=list.slice(i+block.length,i+block.length+IMP_CTX_AFTER);
+      const k=impCounts(), el=(performance.now()-S.imp.t0)/1000, doneNow=k.done-S.imp.n0;
+      const eta=doneNow>0?Math.round(el/doneNow*(k.total-k.done)/60):null;
+      impMsg(`Mejorando líneas ${i+1}–${i+block.length} de ${list.length}${eta!=null?` · faltan unos ${eta>=60?Math.floor(eta/60)+' h '+(eta%60)+' min':eta+' min'}`:''}…`);
+      let fixed=null, ms=0;
+      for(const size of [block.length,Math.ceil(block.length/2)]){   // si la respuesta no trae todas las líneas, se reintenta con la mitad
+        const b=block.slice(0,size);
+        const r=await wCall('lGenerate',impPrompt(lang,before,b,after),Math.min(900,60+b.length*60));
+        ms+=r.ms||0;
+        const parsed=impParse(r.text,b.length), ok=parsed.filter(Boolean).length;
+        if(ok>=Math.ceil(b.length*0.7)){fixed={b,parsed};break}
+        glog(`mejora: respuesta incompleta (${ok} de ${b.length} líneas)${/no puedo|lo siento|I can't|I cannot/i.test(r.text)?' — el modelo se negó':''}`);
+      }
+      const b=fixed?fixed.b:block.slice(0,Math.ceil(block.length/2));
+      b.forEach((c,j)=>{
+        const t=fixed&&fixed.parsed[j];
+        if(t&&t.length<=c.text.length*3+60){if(c.mt==null)c.mt=c.text;c.text=t}
+        c.imp=true;
+      });
+      if(i<3||(i/IMP_BLOCK|0)%10===0)glog(`mejora: líneas ${i+1}–${i+b.length} en ${(ms/1000).toFixed(1)} s${fixed?'':' (se dejaron como estaban)'}`);
+      store.save(); andr('workUpdate',`Mejorando traducción · ${impCounts().done} de ${list.length}`,Math.round(impCounts().done/list.length*100));
+      if(S.subOn)draw();
+      i=list.findIndex(c=>!c.imp);
+    }
+    S.imp={running:false};commit();refreshAll();
+    glog('mejora terminada');toast('Traducción mejorada');andr('workEnd','Traducción mejorada',true);
+  }catch(e){
+    const stop=/cancelado/.test(e.message);
+    S.imp={running:false,err:stop?null:'No se pudo mejorar la traducción: '+e.message+'. Lo ya mejorado se conserva; puedes tocar «Continuar mejora».'};
+    glog('mejora '+(stop?'en pausa':'falló: '+e.message));store.save();commit();refreshAll();
+    andr('workEnd',stop?'Mejora en pausa':'No se pudo mejorar la traducción',false);
+  }finally{andr('lRelease')}
+}
+
 /* --- Progreso guardado (pausar / continuar) --- */
 const progKey=()=>'rotulo:prog:'+store.key();
 function saveProgress(){try{localStorage.setItem(progKey(),JSON.stringify({v:1,opts:S.genOpts,lang:S.gen.lang,cursor:S.gen.cursor,subs:S.subs}))}catch(e){}}
@@ -2068,6 +2156,7 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
     commit(); refreshAll();
     toast(`Listo: ${S.subs.length} subtítulos`);
     andr('workEnd','Subtítulos listos: '+S.subs.length,true);
+    if(impAuto()&&impUsable()&&S.subs.some(c=>c.orig&&!c.imp))setTimeout(()=>improveSubs(),500);
   }catch(e){
     const msg=friendlyErr(e); paused=!msg;
     const cur=S.gen.cursor||0, keep=S.subs.length;
@@ -2085,7 +2174,7 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
 }
 
 /* --- Diagnóstico: revisa cada pieza y deja el resultado en «Detalles técnicos» --- */
-const APP_BUILD='build-21';
+const APP_BUILD='build-22';
 async function runDiag(){
   const D=$('details'); if(D)D.open=true;
   const ok=(b,t)=>glog((b?'✔ ':'✘ ')+t);
@@ -2201,6 +2290,7 @@ function renderSubsTab(){
     ${long?`<div class="warn" style="margin-bottom:12px">Para películas lo práctico es <b>Descargar .srt</b> y abrirlo junto con la película en VLC o MX Player (con el mismo nombre del video se carga solo). Quemar los subtítulos en el video con «Exportar» tarda lo mismo que dura la película.</div>`:''}
     <div class="row">${A()?'<button class="btn sm primary" data-sa="play">▶ Ver con subtítulos</button>':''}<button class="btn sm ${A()?'':'primary'}" data-sa="srt">Descargar .srt</button><button class="btn sm danger" data-sa="clear">Borrar subtítulos</button></div>
     ${A()?'<p class="note">«Ver con subtítulos» abre la película en VLC o MX Player con los subtítulos ya cargados. Si no tienes ninguno, instala VLC (gratis) desde Play Store.</p>':''}
+    ${renderImp()}
     <div class="sect"><h4>Estilo de los subtítulos</h4>
       <div class="chips">${SUB_PRESETS.map((p,i)=>`<button class="chip" data-sp="${i}">${p.n}</button>`).join('')}</div>
       ${srng('Tamaño','size',1.5,10,0.1,0.01,'%')}
@@ -2236,6 +2326,9 @@ SP.addEventListener('click',e=>{
   if(a==='nogen'){S.gen.confirm=false;renderSubsTab();return}
   if(a==='cancel'){S.genStop=true;killWorker();return}
   if(a==='srt'){saveSrt();return}
+  if(a==='imp'){improveSubs();return}
+  if(a==='impstop'){S.impStop=true;andr('lCancel');W.pending.forEach(p=>p.rej(new Error('cancelado')));W.pending.clear();return}
+  if(a==='impundo'){if(!confirm('¿Volver a la traducción anterior en las líneas mejoradas?'))return;S.subs.forEach(c=>{if(c.mt!=null){c.text=c.mt;delete c.mt}delete c.imp});commit();refreshAll();return}
   if(a==='cmp'){compareQuality();return}
   if(a==='cmpstop'){if(S.cmp)S.cmp.running=false;killWorker(true,'detenido');return}
   if(a==='cmpdel'){deleteMaxModel();return}
@@ -2268,6 +2361,7 @@ SP.addEventListener('change',e=>{
   const el=e.target, st=S.subStyle;
   if(el.dataset.go){S.genOpts[el.dataset.go]=el.value;return}
   if(el.dataset.sa==='toggle'){S.subOn=el.checked;commit();draw();return}
+  if(el.dataset.sa==='impauto'){try{localStorage.setItem('rotulo:impauto',el.checked?'1':'0')}catch(_){}return}
   if(el.dataset.stoggle&&st){
     if(el.dataset.stoggle==='strokeOn')st.strokeW=el.checked?0.1:0; else st[el.dataset.stoggle]=el.checked;
     commit();draw();return;
