@@ -33,10 +33,11 @@ foreach(o LLAMA_BUILD_COMMON LLAMA_BUILD_TOOLS LLAMA_BUILD_EXAMPLES LLAMA_BUILD_
 endforeach()
 add_subdirectory(${LLAMA_DIR} llama)
 
-add_library(rotulo_whisper SHARED
-    ${WHISPER_DIR}/src/whisper.cpp
-    ${CMAKE_SOURCE_DIR}/rotulo_whisper.c
-    ${CMAKE_SOURCE_DIR}/rotulo_llm.c)
+set(NATIVE_SOURCES ${WHISPER_DIR}/src/whisper.cpp ${CMAKE_SOURCE_DIR}/rotulo_whisper.c ${CMAKE_SOURCE_DIR}/rotulo_llm.c)
+if(EXISTS ${WHISPER_DIR}/src/aneforge/whisper-aneforge.cpp)
+    list(APPEND NATIVE_SOURCES ${WHISPER_DIR}/src/aneforge/whisper-aneforge.cpp)
+endif()
+add_library(rotulo_whisper SHARED ${NATIVE_SOURCES})
 target_compile_definitions(rotulo_whisper PRIVATE GGML_USE_CPU WHISPER_VERSION="${WHISPER_VERSION}")
 if(${ANDROID_ABI} STREQUAL "arm64-v8a")
     target_compile_options(rotulo_whisper PRIVATE -march=armv8.2-a+dotprod+fp16)
