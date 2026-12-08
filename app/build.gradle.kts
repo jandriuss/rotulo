@@ -7,6 +7,16 @@ android {
     namespace = "co.rotulo.app"
     compileSdk = 34
 
+    // Firma fija (clave de depuración propia del proyecto): así cada versión nueva se instala encima de la anterior
+    // sin desinstalar, y se conservan los modelos de IA descargados y el avance guardado.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
     defaultConfig {
         applicationId = "co.rotulo.app"
         minSdk = 29          // Android 10+: guardar en Galería sin pedir permiso de almacenamiento
