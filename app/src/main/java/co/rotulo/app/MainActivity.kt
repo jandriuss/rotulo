@@ -102,7 +102,7 @@ class MainActivity : ComponentActivity() {
             .addPathHandler("/ff/", FfHandler())
             .build()
 
-        web = WebView(this)
+        web = KeepAliveWebView(this)
         setContentView(web)
 
         web.settings.apply {
