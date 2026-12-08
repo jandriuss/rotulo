@@ -596,7 +596,7 @@ video.addEventListener('loadedmetadata',async()=>{
   if(S.afterOpen){showTab(S.afterOpen);S.afterOpen=null}
 });
 video.addEventListener('error',()=>{if(!S.url)return;if(S.loading==='direct'){openCompat('formato no compatible con el reproductor');return}if(compatFallback('error del reproductor'))return;S.loading=null;toast('No se pudo abrir ese video.')});
-$('#restoreYes').onclick=()=>{if(pendingRestore){applySnap(pendingRestore);if(!S.subStyle)S.subStyle=defaultSubStyle();commit();refreshAll();ensureFonts().then(draw)}$('#restore').classList.add('hidden')};
+$('#restoreYes').onclick=()=>{if(pendingRestore){applySnap(pendingRestore);if(!S.subStyle)S.subStyle=defaultSubStyle();commit();refreshAll();ensureFonts().then(draw);if(S.subs.some(c=>!c.sy))setTimeout(autoSync,800)}$('#restore').classList.add('hidden')};
 $('#restoreNo').onclick=()=>{store.clear();$('#restore').classList.add('hidden')};
 
 /* ---------- Agregar elementos ---------- */
@@ -1791,7 +1791,7 @@ function finalize(list){
     if(prev&&prev.end>c.start)prev.end=Math.max(prev.start+0.3,c.start);
     out.push(c);
   }
-  return out.map(c=>({id:c.id||uid(),start:+c.start.toFixed(2),end:+Math.min(S.dur,c.end).toFixed(2),text:c.text,orig:c.orig}));
+  return out.filter(c=>c.start<S.dur-0.2).map(c=>Object.assign({},c,{id:c.id||uid(),start:+c.start.toFixed(2),end:+Math.max(c.start+0.3,Math.min(S.dur,c.end)).toFixed(2)}));
 }
 
 async function openAudio(startSec){
@@ -1893,6 +1893,73 @@ async function deleteMaxModel(){
   killWorker(true);
   if(S.genOpts.q==='max')S.genOpts.q='small';
   S.cmp=null;toast(n?'Se borró el traductor «Máxima»':'No había archivos de «Máxima» guardados');renderSubsTab();
+}
+
+/* --- Sincronía automática: cada subtítulo se ajusta a donde empieza y termina de verdad la voz --- */
+const ENV_HOP=320;   // 20 ms a 16 kHz
+function envelope(a){const n=Math.floor(a.length/ENV_HOP),e=new Float32Array(n);for(let i=0;i<n;i++){let q=0;const o=i*ENV_HOP;for(let j=0;j<ENV_HOP;j++){const x=a[o+j];q+=x*x}e[i]=Math.sqrt(q/ENV_HOP)}return e}
+/* Marca de voz: por encima del ruido de fondo de los alrededores (percentil 20 de ~10 s) */
+function speechMask(e){
+  const n=e.length,m=new Uint8Array(n),W=250;
+  for(let b=0;b<n;b+=W){
+    const seg=Array.from(e.subarray(Math.max(0,b-W),Math.min(n,b+2*W))).sort((x,y)=>x-y);
+    const floor=seg[Math.floor(seg.length*0.2)]||0, thr=Math.max(0.006,floor*2.5);
+    for(let i=b;i<Math.min(n,b+W);i++)m[i]=e[i]>thr?1:0;
+  }
+  // rellenar huecos cortos (<200 ms) y quitar ruidos cortos (<100 ms)
+  for(let i=1,gap=0;i<n;i++){if(!m[i]){gap++}else{if(gap>0&&gap<10)for(let k=i-gap;k<i;k++)m[k]=1;gap=0}}
+  for(let i=0,run=0;i<=n;i++){if(i<n&&m[i])run++;else{if(run>0&&run<5)for(let k=i-run;k<i;k++)m[k]=0;run=0}}
+  return m;
+}
+function alignCues(cues,mask,t0){
+  const f=t=>Math.round((t-t0)*50), tt=i=>t0+i/50, n=mask.length;
+  for(const c of cues){
+    if(c.sy)continue;
+    let a=f(c.start),b=f(c.end);
+    // inicio: el comienzo de voz más cercano entre 0,8 s antes y 0,6 s después
+    let best=null;for(let i=Math.max(1,a-40);i<=Math.min(n-1,a+30);i++)if(mask[i]&&!mask[i-1]&&(best==null||Math.abs(i-a)<Math.abs(best-a)))best=i;
+    if(best==null&&a>=0&&a<n&&mask[a]){let i=a;while(i>0&&mask[i-1]&&a-i<40)i--;best=i}
+    // fin: el final de voz más cercano entre 0,8 s antes y 1 s después
+    let end=null;for(let i=Math.max(1,b-40);i<=Math.min(n-1,b+50);i++)if(!mask[i]&&mask[i-1]&&(end==null||Math.abs(i-b)<Math.abs(end-b)))end=i;
+    let ns=best!=null?Math.max(0,tt(best)-0.08):c.start, ne=end!=null?tt(end)+0.25:c.end;
+    if(ne-ns<0.6){ns=c.start;ne=c.end}                     // si queda raro, se deja como estaba
+    const minDur=Math.min(6,Math.max(0.8,c.text.length/17)); // tiempo mínimo para leer
+    if(ne-ns<minDur)ne=ns+minDur;
+    c.start=+ns.toFixed(2);c.end=+ne.toFixed(2);c.sy=1;
+  }
+  return cues;
+}
+function fixOverlaps(list){list.sort((x,y)=>x.start-y.start);for(let i=0;i<list.length-1;i++){const a=list[i],b=list[i+1];if(a.end>b.start-0.04)a.end=+Math.max(a.start+0.3,b.start-0.04).toFixed(2)}}
+S.sync={running:false};
+function renderSync(){
+  const st=S.sync, pend=S.subs.filter(c=>!c.sy).length;
+  let h=`<div class="sect"><h4>Sincronía</h4>`;
+  if(st.running)h+=`<div class="stage" id="syncMsg">${esc(st.msg||'Sincronizando…')}</div>`;
+  else if(!pend)h+=`<p class="note">✓ Ajustada automáticamente: cada subtítulo empieza y termina donde habla la voz.</p>`;
+  else h+=`<p class="note">${pend} subtítulo(s) sin ajustar.</p><button class="btn sm primary" data-sa="sync">Sincronizar automáticamente</button>`;
+  h+=`<details style="margin-top:6px"><summary class="note" style="cursor:pointer;margin:0">Ajuste manual (si aun así salen corridos)</summary><div class="row" style="margin-top:6px"><button class="btn sm" data-shift="-0.5">−0,5 s</button><button class="btn sm" data-shift="-0.1">−0,1 s</button><button class="btn sm" data-shift="0.1">+0,1 s</button><button class="btn sm" data-shift="0.5">+0,5 s</button></div></details></div>`;
+  return h;
+}
+async function autoSync(){
+  if(S.sync.running||S.gen.running||!S.subs.some(c=>!c.sy))return;
+  S.sync={running:true,msg:'Escuchando la película para ajustar los tiempos…'};renderSubsTab();
+  glog('===== sincronía automática =====');
+  let src=null;
+  try{
+    src=(await openAudio(0)).src;
+    const env=new Float32Array(Math.ceil(S.dur*50)+50);let pos=0,t0=performance.now();
+    while(true){
+      const a=await src.read(60*SR);if(!a||!a.length)break;
+      const e=envelope(a);env.set(e.subarray(0,Math.min(e.length,env.length-pos)),pos);pos+=e.length;
+      S.sync.msg=`Escuchando la película para ajustar los tiempos… ${Math.min(100,Math.round(pos/50/S.dur*100))} %`;const m=$('#syncMsg');if(m)m.textContent=S.sync.msg;
+      if(!S.sync.running)throw new Error('cancelado');
+    }
+    const mask=speechMask(env.subarray(0,pos));
+    alignCues(S.subs,mask,0);fixOverlaps(S.subs);S.subs.forEach(c=>{if(c.end>S.dur)c.end=+S.dur.toFixed(2)});S.subs=S.subs.filter(c=>c.end-c.start>0.1);
+    glog(`sincronía: ${S.subs.length} subtítulos ajustados en ${((performance.now()-t0)/1000).toFixed(0)} s`);
+    S.sync={running:false};commit();refreshAll();toast('Subtítulos sincronizados');
+  }catch(e){S.sync={running:false};glog('sincronía falló: '+e.message);toast('No se pudo sincronizar: '+e.message);renderSubsTab()}
+  finally{try{src&&src.close()}catch(_){}}
 }
 
 /* --- Segunda pasada: un modelo de lenguaje en el celular relee la traducción completa y la corrige con sentido --- */
@@ -2108,9 +2175,10 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
         }
         setGen(`${needMT||nllbSrc?'Escuchando y traduciendo':'Escuchando'} (${langName(lang).toLowerCase()})…`);
         const t1=performance.now();
+        const wMask=speechMask(envelope(w.audio));   // antes de enviar el audio (en el navegador se transfiere)
         const r=await aiCall({type:'asr',model,task,language:lang,audio:w.audio},[w.audio.buffer]);
         const tVoz=(performance.now()-t1)/1000;
-        const cues0=chunksToCues(r,w.start,wd), mtSrc=nllbSrc, mtOn=needMT, pn=n;
+        const cues0=alignCues(chunksToCues(r,w.start,wd),wMask,w.start), mtSrc=nllbSrc, mtOn=needMT, pn=n;
         job=async()=>{
           let cues=cues0; const t2=performance.now();
           if(mtSrc&&cues.length){
@@ -2127,7 +2195,7 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
           const prev=S.subs[S.subs.length-1];
           for(const c of cues){
             if(prev&&prev.end>c.start)prev.end=Math.max(prev.start+0.3,c.start);
-            S.subs.push({id:uid(),start:+c.start.toFixed(2),end:+Math.min(S.dur,c.end).toFixed(2),text:c.text,orig:c.orig});
+            S.subs.push({id:uid(),start:+c.start.toFixed(2),end:+Math.min(S.dur,c.end).toFixed(2),text:c.text,orig:c.orig,sy:1});
           }
           if(pn<=30||pn%10===0)glog(`parte ${pn}: ${fmt(w.start)} (${wd.toFixed(0)} s) → ${cues.length} subtítulos · voz ${tVoz.toFixed(1)} s · traducción ${((performance.now()-t2)/1000).toFixed(1)} s`);
         };
@@ -2174,7 +2242,7 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
 }
 
 /* --- Diagnóstico: revisa cada pieza y deja el resultado en «Detalles técnicos» --- */
-const APP_BUILD='build-27';
+const APP_BUILD='build-28';
 async function runDiag(){
   const D=$('details'); if(D)D.open=true;
   const ok=(b,t)=>glog((b?'✔ ':'✘ ')+t);
@@ -2301,13 +2369,13 @@ function renderSubsTab(){
       <label class="switch"><span>Caja de fondo</span><input type="checkbox" data-stoggle="bgOn" ${st.bgOn?'checked':''}></label>
       <label class="switch"><span>Contorno</span><input type="checkbox" data-stoggle="strokeOn" ${st.strokeW>0?'checked':''}></label>
     </div>
-    <div class="sect"><h4>Sincronía</h4><p class="note">Si los subtítulos salen antes o después de la voz, muévelos todos juntos.</p>
-      <div class="row"><button class="btn sm" data-shift="-0.5">−0,5 s</button><button class="btn sm" data-shift="-0.1">−0,1 s</button><button class="btn sm" data-shift="0.1">+0,1 s</button><button class="btn sm" data-shift="0.5">+0,5 s</button></div></div>
-    <div class="sect"><h4>Texto (${S.subs.length})</h4><p class="note">Toca ▶ para ir a esa parte del video. Puedes corregir cada subtítulo.${S.subs.length>LIST_MAX?` Se muestran los ${LIST_MAX} más cercanos a la posición actual.`:''}</p>
-      <div class="cues" id="cueList">${cueListHTML()}</div>
-    </div>`;
+    ${renderSync()}
+    <details class="sect" id="cueBox" ${S.cueOpen?'open':''}><summary style="cursor:pointer"><b>Ver y corregir el texto (${S.subs.length})</b></summary><p class="note">Toca ▶ para ir a esa parte del video. Puedes corregir cada subtítulo.${S.subs.length>LIST_MAX?` Se muestran los ${LIST_MAX} más cercanos a la posición actual.`:''}</p>
+      <div class="cues" id="cueList">${S.cueOpen?cueListHTML():''}</div>
+    </details>`;
   }
   P.innerHTML=h; lastCue=-2; updGenUI(); draw();
+  const cb=$('#cueBox'); if(cb)cb.addEventListener('toggle',()=>{S.cueOpen=cb.open;const l=$('#cueList');if(l)l.innerHTML=cb.open?cueListHTML():''});
 }
 function cueListHTML(){
   let a=0,b=S.subs.length;
@@ -2326,6 +2394,7 @@ SP.addEventListener('click',e=>{
   if(a==='nogen'){S.gen.confirm=false;renderSubsTab();return}
   if(a==='cancel'){S.genStop=true;killWorker();return}
   if(a==='srt'){saveSrt();return}
+  if(a==='sync'){autoSync();return}
   if(a==='imp'){improveSubs();return}
   if(a==='impstop'){S.impStop=true;andr('lCancel');W.pending.forEach(p=>p.rej(new Error('cancelado')));W.pending.clear();return}
   if(a==='impundo'){if(!confirm('¿Volver a la traducción anterior en las líneas mejoradas?'))return;S.subs.forEach(c=>{if(c.mt!=null){c.text=c.mt;delete c.mt}delete c.imp});commit();refreshAll();return}
