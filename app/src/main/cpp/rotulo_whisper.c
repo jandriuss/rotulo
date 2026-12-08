@@ -122,6 +122,11 @@ Java_co_rotulo_app_WhisperNative_nTranscribe(JNIEnv *env, jclass cls, jlong ctxp
     p.suppress_nst = true;          // no escribir «música», notas, etc.
     p.single_segment = false;
     if (beam > 1) p.beam_search.beam_size = beam;
+    // Cuando el audio es difícil (música, gemidos, ruido) whisper repite la decodificación hasta 5 veces con
+    // 5 muestras cada vez: en el registro esas partes tardaban 22-51 s en vez de 6-8 s. Se limita a 2 reintentos
+    // con 2 muestras; en esas partes casi nunca hay diálogo útil.
+    p.temperature_inc = 0.4f;
+    p.greedy.best_of = 2;
     g_abort = false;
     p.abort_callback = abort_cb;
     p.abort_callback_user_data = NULL;
