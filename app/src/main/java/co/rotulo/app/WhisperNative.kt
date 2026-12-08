@@ -59,7 +59,10 @@ object WhisperNative {
             try { File("/sys/devices/system/cpu/cpu$i/cpufreq/cpuinfo_max_freq").readText().trim().toLong() } catch (_: Exception) { null }
         }
         val big = if (freqs.size == n && freqs.isNotEmpty()) freqs.count { it > freqs.minOrNull()!! } else 0
-        (if (big in 2..8) big else minOf(4, n)).coerceIn(1, 8)
+        // Se deja un núcleo rápido libre: ahí corre la traducción al español al mismo tiempo. Si la voz compartiera ese
+        // núcleo, todos sus hilos esperarían al más lento (en el registro: 37-67 s en vez de 6 s por parte).
+        val fast = if (big in 2..8) big else minOf(4, n)
+        (if (fast >= 3) fast - 1 else fast).coerceIn(1, 8)
     }
 
     fun modelFile(c: Context, name: String) = File(File(c.filesDir, "whisper").apply { mkdirs() }, MODELS[name] ?: name)

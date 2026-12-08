@@ -1504,15 +1504,18 @@ self.onmessage = async e => {
       if (!nllb) nllb = await pipeline('translation', '${NLLB_MODEL}', { dtype:'q8', device:'wasm', progress_callback: prog('nllb') });
       const res = [];
       for (const t of m.texts) {   // de a una frase: más estable que en lote
-        const o = await nllb(t, { src_lang: m.src, tgt_lang: 'spa_Latn', max_new_tokens: 160 });
+        const o = await nllb(t, { src_lang: m.src, tgt_lang: 'spa_Latn', max_new_tokens: Math.min(200, t.length * 2 + 16), no_repeat_ngram_size: 4 });
         const a = Array.isArray(o) ? o[0] : o; res.push((a && a.translation_text) || '');
       }
       postMessage({ type:'nllb', id:m.id, texts: res });
     } else if (m.type === 'mt') {
       if (!mt) mt = await pipeline('translation', '${MT_MODEL}', { dtype:'q8', device:'wasm', progress_callback: prog('mt') });
-      const out = await mt(m.texts);
-      const arr = Array.isArray(out) ? out : [out];
-      postMessage({ type:'mt', id:m.id, texts: arr.map(o => (o && o.translation_text) || '') });
+      const res = [];
+      for (const t of m.texts) {   // de a una frase, con un largo máximo proporcional: una frase rara no frena las demás
+        const o = await mt(t, { max_new_tokens: Math.min(160, Math.ceil(t.length / 2.5) + 12), no_repeat_ngram_size: 4, num_beams: 2 });
+        const a = Array.isArray(o) ? o[0] : o; res.push((a && a.translation_text) || '');
+      }
+      postMessage({ type:'mt', id:m.id, texts: res });
     }
   } catch (err) { postMessage({ type:'error', id:m.id, message: String((err && err.message) || err) }); }
 };`}
@@ -1601,12 +1604,22 @@ async function aiCallJs(msg,transfer){
       if(backup)msg=Object.assign({},msg,{audio:backup});
       return await aiCallJs(msg,backup?[backup.buffer]:[]);
     }
-    if(/cancelado|fetch|network|NetworkError|Failed to load|Load failed|404|401|403/i.test(e.message)||forceSingle||aiThreads<=1)throw e;
+    if(/cancelado|traducción lenta|fetch|network|NetworkError|Failed to load|Load failed|404|401|403/i.test(e.message)||forceSingle||aiThreads<=1)throw e;
     glog('falló con '+aiThreads+' hilos ('+e.message+'); reintento con 1 hilo');
     forceSingle=true; killWorker(true);
     if(backup)msg=Object.assign({},msg,{audio:backup});
     return await aiSend(msg,backup?[backup.buffer]:[]);
   }
+}
+function restartJsWorker(why){if(aiWorker){aiWorker.terminate();aiWorker=null}aiPending.forEach(p=>p.rej(new Error(why)));aiPending.clear()}
+/* Traducción con tiempo límite: si una parte se traba más de 90 s, se deja en inglés y se sigue */
+async function translateSafe(msg){
+  if(!wUsable())return aiCall(msg);            // sin motor nativo, la voz también usa este motor: sin límite
+  let timer; const call=aiCall(msg); call.catch(()=>{});
+  const lim=new Promise((_,rej)=>{timer=setTimeout(()=>rej(new Error('LENTA')),90000)});
+  try{return await Promise.race([call,lim])}
+  catch(e){if(e.message!=='LENTA')throw e;glog('una traducción tardó más de 90 s: esa parte queda en inglés y se reinicia el traductor');restartJsWorker('traducción lenta');return null}
+  finally{clearTimeout(timer)}
 }
 function killWorker(silent,why){if(why!=='descarga detenida'&&W.pending.size)wCancelAll(why||(silent?'reinicio':'cancelado'));if(aiWorker){aiWorker.terminate();aiWorker=null}aiPending.forEach(p=>p.rej(new Error(why||(silent?'reinicio':'cancelado'))));aiPending.clear()}
 function onModelProgress(m){
@@ -1999,13 +2012,13 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
           let cues=cues0; const t2=performance.now();
           if(mtSrc&&cues.length){
             cues=groupSentences(cues);
-            const r2=await aiCall({type:'nllb',src:mtSrc,texts:cues.map(c=>c.text)});
-            cues.forEach((c,j)=>{const tr=cleanText(r2.texts[j]);c.orig=c.text;if(tr)c.text=tr});
+            const r2=await translateSafe({type:'nllb',src:mtSrc,texts:cues.map(c=>c.text)});
+            if(r2)cues.forEach((c,j)=>{const tr=cleanText(r2.texts[j]);c.orig=c.text;if(tr)c.text=tr});
           }
           else if(mtOn&&cues.length){
             cues=groupSentences(cues);   // se traduce la frase completa, no pedazos sueltos
-            const r2=await aiCall({type:'mt',texts:cues.map(c=>c.text)});
-            cues.forEach((c,j)=>{const tr=cleanText(r2.texts[j]);c.orig=c.text;if(tr)c.text=tr});
+            const r2=await translateSafe({type:'mt',texts:cues.map(c=>c.text)});
+            if(r2)cues.forEach((c,j)=>{const tr=cleanText(r2.texts[j]);c.orig=c.text;if(tr)c.text=tr});
           }
           cues=splitLong(cues);
           const prev=S.subs[S.subs.length-1];
@@ -2057,7 +2070,7 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
 }
 
 /* --- Diagnóstico: revisa cada pieza y deja el resultado en «Detalles técnicos» --- */
-const APP_BUILD='build-18';
+const APP_BUILD='build-19';
 async function runDiag(){
   const D=$('details'); if(D)D.open=true;
   const ok=(b,t)=>glog((b?'✔ ':'✘ ')+t);
