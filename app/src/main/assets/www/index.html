@@ -21,6 +21,24 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:14px/
 button,select,input,textarea{font:inherit;color:inherit}
 button{cursor:pointer}
 .hidden{display:none!important}
+/* Modo simple: solo el avance y la traducción */
+.sview{display:none;max-width:760px;margin:0 auto;padding:14px 14px 40px}
+body.simple .sview{display:block}
+body.simple main.layout{display:none}
+body.simple.sdl main.layout{display:block}
+body.simple.sdl .work,body.simple.sdl .tabs{display:none}
+body.simple.sdl .tab{display:none}body.simple.sdl #tab-dl{display:block}
+body.simple #btnUndo,body.simple #btnRedo,body.simple #btnExport,body.simple #btnOpen{display:none}
+.s-seg{display:flex;gap:6px;margin-bottom:12px}.s-seg button{flex:1}
+.s-card{background:var(--panel,#1b1d24);border:1px solid var(--line,#2a2d36);border-radius:16px;padding:16px;margin-bottom:12px}
+.s-card h3{margin:0 0 4px;font-size:16px;word-break:break-word}
+.s-big{font-size:22px;font-weight:700;margin:6px 0}
+.s-bar{height:10px;border-radius:6px;background:var(--line,#2a2d36);overflow:hidden;margin:10px 0 6px}.s-bar i{display:block;height:100%;background:var(--accent,#ffb000)}
+.s-row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.s-feed{display:flex;flex-direction:column;gap:6px}
+.s-line{padding:8px 10px;border-radius:10px;background:var(--bg2,#14161c);font-size:15px;line-height:1.35}
+.s-line small{display:block;color:var(--muted);font-size:11px;margin-bottom:2px}
+.s-empty{text-align:center;padding:30px 10px}.s-empty .mark{margin:0 auto 12px}
 .offscreen{position:fixed;left:-10px;top:-10px;width:2px;height:2px;opacity:0;pointer-events:none}
 
 /* Barra superior */
@@ -46,7 +64,7 @@ button{cursor:pointer}
 .empty{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;gap:10px;background:radial-gradient(circle at 50% 40%,#1b1d22,#08090b 70%)}
 .empty h2{margin:6px 0 0;font:800 22px Montserrat,var(--font)}
 .empty p{margin:0;color:var(--muted);max-width:340px}
-.empty .mark{width:64px;height:64px;border-radius:18px;background:var(--accent);color:var(--accent-ink);display:grid;place-items:center;font:800 34px Montserrat,var(--font)}
+.empty .mark,.s-empty .mark{width:64px;height:64px;border-radius:18px;background:var(--accent);color:var(--accent-ink);display:grid;place-items:center;font:800 34px Montserrat,var(--font)}
 .empty small{color:var(--muted);font-size:12px}
 .empty>*{flex:none}
 #convert{overflow-y:auto;justify-content:safe center}
@@ -187,9 +205,11 @@ textarea{resize:vertical;min-height:58px;font-size:16px}
   <button class="btn icon" id="btnUndo" title="Deshacer (Ctrl+Z)" aria-label="Deshacer" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></svg></button>
   <button class="btn icon" id="btnRedo" title="Rehacer (Ctrl+Y)" aria-label="Rehacer" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 14 5-5-5-5"/><path d="M20 9H9a5 5 0 0 0 0 10h3"/></svg></button>
   <button class="btn" id="btnOpen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16"/><path d="M12 4v12"/><path d="m7 9 5-5 5 5"/></svg><span class="txt">Abrir video</span></button>
+  <button class="btn" id="btnMode" title="Cambiar entre vista simple y editor completo">Editor</button>
   <button class="btn primary" id="btnExport" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12"/><path d="m7 11 5 5 5-5"/><path d="M4 20h16"/></svg>Exportar</button>
 </header>
 
+<section class="sview" id="simple"></section>
 <main class="layout">
   <section class="work">
     <div class="stage" id="stage">
@@ -643,8 +663,88 @@ video.addEventListener('loadedmetadata',async()=>{
     if(ni||ns){pendingRestore=saved;$('#restoreTxt').textContent=`Hay trabajo guardado de la última vez con este video (${ns} subtítulo(s), ${ni} texto(s) o sticker(s)).`;$('#restore').classList.remove('hidden')}}catch(e){}}
   if(S.compat&&S.compat.placeholder)toast('Modo solo subtítulos: genera los subtítulos y descarga el .srt');else toast('Video cargado: '+S.vw+'×'+S.vh+', '+fmt(d));
   if(S.afterOpen){showTab(S.afterOpen);S.afterOpen=null}
+  if(isSimple())setTimeout(simpleAutoStart,300);
+  renderSimple();
 });
 video.addEventListener('error',()=>{if(!S.url)return;if(S.loading==='direct'){openCompat('formato no compatible con el reproductor');return}if(compatFallback('error del reproductor'))return;S.loading=null;toast('No se pudo abrir ese video.')});
+/* ---------- Modo simple ---------- */
+function isSimple(){try{return localStorage.getItem('rotulo:simple')!=='0'}catch(e){return true}}
+function setSimple(on){try{localStorage.setItem('rotulo:simple',on?'1':'0')}catch(e){}applySimple()}
+function applySimple(){
+  const on=isSimple();document.body.classList.toggle('simple',on);document.body.classList.toggle('sdl',on&&S.simpleTab==='dl');
+  $('#btnMode').textContent=on?'Editor':'Vista simple';
+  if(on){if(S.simpleTab==='dl'){showTab('dl')}renderSimple()}else{layout();refreshAll()}
+}
+async function simpleAutoStart(){
+  if(!isSimple()||!S.url||S.gen.running||S.imp.running||S.sync.running)return;
+  if(pendingRestore){$('#restoreYes').onclick();await sleep(50)}
+  if(loadProgress()){generateSubs('resume');return}
+  if(!S.subs.length){generateSubs('new');return}
+  if(S.subs.some(c=>!c.sy)){await autoSync()}
+  if(impAuto()&&impUsable()&&S.subs.some(c=>c.orig&&!c.imp))improveSubs();
+}
+let sLastHTML='';
+function renderSimple(){
+  const el=$('#simple');if(!el||!isSimple())return;
+  const g=S.gen, k=impCounts(), prog=S.url?loadProgress():null;
+  let h=`<div class="s-seg"><button class="btn ${S.simpleTab!=='dl'?'primary':''}" data-sm="tr">Traducir película</button><button class="btn ${S.simpleTab==='dl'?'primary':''}" data-sm="dl">Descargar de internet</button></div>`;
+  if(S.simpleTab==='dl'){if(h!==sLastHTML){el.innerHTML=h;sLastHTML=h}return}
+  if(!S.url&&!S.loading){
+    h+=`<div class="s-card s-empty"><div class="mark">R</div><div class="s-big">Elige una película</div><p class="note">Rótulo la escucha, escribe los subtítulos, los traduce al español y luego los corrige para que tengan sentido. Todo en tu celular.</p><button class="btn primary" data-sm="open">Elegir película</button></div>`;
+  }else if(S.loading){
+    h+=`<div class="s-card"><h3>${esc(S.name||'')}</h3><div class="s-big">${esc($('#cvTitle').textContent||'Preparando la película…')}</div><div class="s-bar"><i style="width:${esc($('#cvBar').style.width||'0%')}"></i></div><p class="note">${esc($('#cvPct').textContent||'')}</p><div class="s-row"><button class="btn" data-sm="cancelload">Cancelar</button></div></div>`;
+  }else{
+    let title='',pct=null,sub='',btns='';
+    if(g.running){
+      const p=clamp(g.p||0,0,1),el2=(performance.now()-(g.t0||performance.now()))/1000,p0=(g.startSec||0)/(S.dur||1);
+      const eta=p-p0>0.005?el2/(p-p0)*(1-p):null;
+      title='Escuchando y traduciendo';pct=p;sub=`${fmt(g.cursor||0).replace(/\.\d$/,'')} de ${fmt(S.dur).replace(/\.\d$/,'')} · ${S.subs.length} subtítulos${eta?` · faltan unos ${eta>=3600?Math.floor(eta/3600)+' h '+Math.round(eta%3600/60)+' min':Math.max(1,Math.round(eta/60))+' min'}`:''}${g.lang?` · ${langName(g.lang)}`:''}`;
+      btns=`<button class="btn" data-sm="pause">Pausar</button>`;
+    }else if(S.sync.running){title='Ajustando los tiempos';sub=S.sync.msg||'';}
+    else if(S.imp.running){title='Mejorando la traducción';pct=k.total?k.done/k.total:0;sub=S.imp.msg||'';btns=`<button class="btn" data-sm="imppause">Pausar</button>`}
+    else if(prog){title='En pausa';pct=(prog.cursor||0)/(S.dur||1);sub=`Va en ${fmt(prog.cursor||0).replace(/\.\d$/,'')} de ${fmt(S.dur).replace(/\.\d$/,'')}`;btns=`<button class="btn primary" data-sm="resume">Continuar</button>`}
+    else if(!S.subs.length){title='Listo para empezar';btns=`<button class="btn primary" data-sm="start">Crear subtítulos</button>`}
+    else{
+      const pend=k.total-k.done;
+      title=pend&&impUsable()?'Subtítulos listos':'¡Listo!';pct=1;
+      sub=`${S.subs.length} subtítulos${k.total?` · traducción mejorada en ${k.done} de ${k.total} líneas`:''}`;
+      if(pend&&impUsable())btns=`<button class="btn" data-sm="imp">${k.done?'Continuar mejora':'Mejorar traducción'}</button>`;
+    }
+    if(S.subs.length&&!g.running)btns+=`${A()?'<button class="btn primary" data-sm="play">▶ Ver con subtítulos</button>':''}<button class="btn" data-sm="srt">Guardar .srt</button>`;
+    btns+=`<button class="btn" data-sm="open">Otra película</button>`;
+    h+=`<div class="s-card"><h3>${esc(S.name||'')}</h3><div class="s-big">${esc(title)}${pct!=null?` · ${Math.floor(pct*100)} %`:''}</div>${pct!=null?`<div class="s-bar"><i style="width:${(pct*100).toFixed(1)}%"></i></div>`:''}<p class="note">${esc(sub)}</p><div class="s-row">${btns}</div></div>`;
+    if(S.subs.length){
+      const last=S.subs.slice(-40).reverse();
+      h+=`<div class="s-card"><h3>Traducción${g.running?' (en vivo)':''}</h3><p class="note">Las más recientes primero.</p><div class="s-feed">${last.map(c=>`<div class="s-line"><small>${fmt(c.start).replace(/\.\d$/,'')}${c.imp?' · mejorada':''}</small>${esc(c.text)}</div>`).join('')}</div></div>`;
+    }
+  }
+  h+=`<details class="s-card" id="sDet" ${S.sDetOpen?'open':''}><summary class="note" style="cursor:pointer;margin:0">Detalles técnicos</summary><pre id="sLog" style="white-space:pre-wrap;font-size:11px;color:var(--muted);max-height:220px;overflow:auto">${esc(diag.join('\n'))}</pre><div class="s-row"><button class="btn sm" data-sa="copylog">Copiar detalles</button><button class="btn sm" data-sa="diag">Probar la app</button></div></details>`;
+  if(h===sLastHTML)return; sLastHTML=h;
+  const det=$('#sDet');if(det)S.sDetOpen=det.open;
+  el.innerHTML=h;
+  const d2=$('#sDet');if(d2)d2.addEventListener('toggle',()=>{S.sDetOpen=d2.open});
+}
+setInterval(()=>{if(isSimple())renderSimple()},1000);
+$('#simple').addEventListener('click',e=>{
+  const ds=e.target.closest('[data-sa]');
+  if(ds&&ds.dataset.sa==='diag'){runDiag();return}
+  if(ds&&ds.dataset.sa==='copylog'){const t=diag.join('\n');(navigator.clipboard&&navigator.clipboard.writeText(t).then(()=>toast('Detalles copiados'),()=>toast('No se pudo copiar')))||toast('Selecciona el texto y cópialo');return}
+  const b=e.target.closest('[data-sm]');if(!b)return;const a=b.dataset.sm;
+  if(a==='tr'){S.simpleTab='tr';applySimple();return}
+  if(a==='dl'){S.simpleTab='dl';applySimple();return}
+  if(a==='open'){if(S.gen.running||S.imp.running){toast('Primero pausa el trabajo en curso');return}fileInput.click();return}
+  if(a==='cancelload'){$('#cvCancel').click();return}
+  if(a==='pause'){S.genStop=true;killWorker();return}
+  if(a==='resume'){generateSubs('resume');return}
+  if(a==='start'){generateSubs('new');return}
+  if(a==='imp'){improveSubs();return}
+  if(a==='imppause'){S.impStop=true;andr('lCancel');W.pending.forEach(p=>p.rej(new Error('cancelado')));W.pending.clear();return}
+  if(a==='play'){playWithSubs();return}
+  if(a==='srt'){saveSrt();return}
+});
+$('#btnMode').onclick=()=>setSimple(!isSimple());
+setTimeout(applySimple,0);
+
 $('#restoreYes').onclick=()=>{if(pendingRestore){applySnap(pendingRestore);if(!S.subStyle)S.subStyle=defaultSubStyle();commit();refreshAll();ensureFonts().then(draw);if(S.subs.some(c=>!c.sy))setTimeout(autoSync,800)}$('#restore').classList.add('hidden')};
 $('#restoreNo').onclick=()=>{store.clear();$('#restore').classList.add('hidden')};
 
@@ -1336,6 +1436,7 @@ async function openCompat(why,opt={}){
     }
     if(!mode&&['mp4','mkv'].includes(cont))opt.noRemux=true;      // copiar MP4→MP4 no arregla nada
     if(!mode&&info.dur>FF_LITE_SEC){opt.noRemux=true;glog('video largo: se omite la copia y se usa el modo solo subtítulos')}
+    if(!mode&&isSimple()&&!opt.noRemux){opt.noRemux=true;glog('vista simple: no hace falta ver el video, se usa el modo solo subtítulos')}
     // 1) Copia rápida a MP4 (sin recodificar)
     if(!mode&&!opt.noRemux&&COPY_V.includes(info.vcodec)&&(native||(A()&&A().remuxStart)||sizeMB<=WASM_REMUX_MAX_MB)){
       $('#cvTitle').textContent=`Preparando ${ext||'el video'} (copia rápida)`;
@@ -1359,7 +1460,7 @@ async function openCompat(why,opt={}){
       glog(`archivo de ${sizeMB.toFixed(0)} MB: en el navegador la copia rápida se limita a ${WASM_REMUX_MAX_MB} MB`);
     }
     if(!mode){
-      const long=info.dur>FF_LITE_SEC;
+      const long=info.dur>FF_LITE_SEC||isSimple();
       if(long){
         $('#cvTitle').textContent='Modo solo subtítulos';
         $('#cvText').textContent=`Video largo (${fmt(info.dur).replace(/\.\d$/,'')}) que el teléfono no reproduce. Para no esperar una conversión, verás una imagen fija y los subtítulos se generarán directo del audio original.`;
@@ -1494,7 +1595,7 @@ function andr(fn,...args){try{const a=A();if(a&&typeof a[fn]==='function')return
 
 /* --- Registro técnico (para diagnosticar en el teléfono) --- */
 const diag=[];
-function glog(m){const t=new Date().toTimeString().slice(0,8);diag.push(`[${t}] ${m}`);if(diag.length>300)diag.shift();console.log('[Rótulo]',m);const el=$('#genLog');if(el)el.textContent=diag.join('\n')}
+function glog(m){const t=new Date().toTimeString().slice(0,8);diag.push(`[${t}] ${m}`);if(diag.length>300)diag.shift();console.log('[Rótulo]',m);const el=$('#genLog');if(el)el.textContent=diag.join('\n');const sl=$('#sLog');if(sl)sl.textContent=diag.join('\n')}
 
 /* --- Motor de IA: preferir la copia local (app Android / GitHub Pages) a la del CDN --- */
 let tjsResolved=null;
@@ -2280,7 +2381,10 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
     commit(); refreshAll();
     toast(`Listo: ${S.subs.length} subtítulos`);
     andr('workEnd','Subtítulos listos: '+S.subs.length,true);
-    if(impAuto()&&impUsable()&&S.subs.some(c=>c.orig&&!c.imp))setTimeout(()=>improveSubs(),500);
+    setTimeout(async()=>{
+      if(S.subs.some(c=>!c.sy))await autoSync();   // subtítulos de versiones anteriores sin ajustar
+      if(impAuto()&&impUsable()&&S.subs.some(c=>c.orig&&!c.imp))improveSubs();
+    },500);
   }catch(e){
     const msg=friendlyErr(e); paused=!msg;
     const cur=S.gen.cursor||0, keep=S.subs.length;
@@ -2298,7 +2402,7 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
 }
 
 /* --- Diagnóstico: revisa cada pieza y deja el resultado en «Detalles técnicos» --- */
-const APP_BUILD='build-31';
+const APP_BUILD='build-32';
 async function runDiag(){
   const D=$('details'); if(D)D.open=true;
   const ok=(b,t)=>glog((b?'✔ ':'✘ ')+t);
