@@ -27,6 +27,7 @@ class RotuloApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        CrashInfo.install(this)
         Thread({
             try {
                 YoutubeDL.getInstance().init(this)

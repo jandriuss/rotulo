@@ -171,6 +171,18 @@ class MainActivity : ComponentActivity() {
                 return loader.shouldInterceptRequest(u)
             }
 
+            // Si el motor de la página se cae (casi siempre por falta de memoria) la app no se cierra:
+            // se crea una página nueva y lo hecho sigue guardado para continuar
+            override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                CrashInfo.note(this@MainActivity, if (detail.didCrash()) "la página falló y se reinició"
+                    else "Android cerró la página por falta de memoria; se reinició")
+                try { (view.parent as? ViewGroup)?.removeView(view) } catch (_: Exception) { }
+                try { view.destroy() } catch (_: Exception) { }
+                if (Keep.web === view) Keep.web = null
+                if (current === this@MainActivity && !isDestroyed) runOnUiThread { recreate() }
+                return true
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val url = request.url
                 if (url.host == HOST) return false

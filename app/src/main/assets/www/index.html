@@ -748,6 +748,18 @@ $('#simple').addEventListener('click',e=>{
   if(a==='srt'){saveSrt();return}
 });
 setTimeout(applySimple,0);
+/* Al abrir la app: ¿por qué se cerró la vez anterior? (lo informa Android) */
+setTimeout(()=>{
+  if(!A())return;
+  let since=0;try{since=+localStorage.getItem('rotulo:exitSeen')||0}catch(e){}
+  let list=[];try{list=JSON.parse(andr('exitInfo',String(since))||'[]')}catch(e){}
+  if(!list.length)return;
+  list.sort((a,b)=>a.t-b.t);
+  for(const x of list)glog(`[${new Date(x.t).toLocaleString('es-CO')}] ${x.msg}`);
+  try{localStorage.setItem('rotulo:exitSeen',String(Math.max(...list.map(x=>x.t))))}catch(e){}
+  const bad=list.filter(x=>!/normalmente|la cerraste|detenida desde/.test(x.msg));
+  if(bad.length)toast('La última vez Rótulo se cerró: '+bad[bad.length-1].msg.replace(/^la app se cerró: /,'')+'. Lo hecho quedó guardado.');
+},1200);
 
 $('#restoreYes').onclick=()=>{if(pendingRestore){applySnap(pendingRestore);if(!S.subStyle)S.subStyle=defaultSubStyle();commit();refreshAll();ensureFonts().then(draw);if(S.subs.some(c=>!c.sy))setTimeout(autoSync,800)}$('#restore').classList.add('hidden')};
 $('#restoreNo').onclick=()=>{store.clear();$('#restore').classList.add('hidden')};
@@ -2415,7 +2427,7 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
 }
 
 /* --- Diagnóstico: revisa cada pieza y deja el resultado en «Detalles técnicos» --- */
-const APP_BUILD='build-35';
+const APP_BUILD='build-36';
 async function runDiag(){
   const D=$('details'); if(D)D.open=true;
   const ok=(b,t)=>glog((b?'✔ ':'✘ ')+t);
