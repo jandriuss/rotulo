@@ -57,9 +57,22 @@ class PcmReader(context: Context, uri: Uri, startMs: Long) : Closeable {
         durationUs = if (fmt.containsKey(MediaFormat.KEY_DURATION)) fmt.getLong(MediaFormat.KEY_DURATION) else 0L
         step = srcRate.toDouble() / OUT_RATE
 
-        if (startMs > 0) extractor.seekTo(startMs * 1000, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-        val t = extractor.sampleTime
-        startSec = if (t >= 0) t / 1_000_000.0 else startMs / 1000.0
+        // Algunos .ts no tienen índice ni duración y Android no sabe saltar dentro de ellos: el salto cae
+        // al final (el audio "termina" en el acto) o en otro lugar. Se comprueba y, si falló, se avanza
+        // desde el principio leyendo solo las marcas de tiempo (sin decodificar), que es rápido.
+        val t0 = extractor.sampleTime.coerceAtLeast(0L)          // primera marca de tiempo del archivo
+        var t = t0
+        if (startMs > 0) {
+            val target = t0 + startMs * 1000
+            extractor.seekTo(target, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            t = extractor.sampleTime
+            if (t < 0 || t > target + 5_000_000 || t < target - 60_000_000) {
+                extractor.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                t = extractor.sampleTime
+                while (t >= 0 && t < target - 200_000) { if (!extractor.advance()) { t = -1; break }; t = extractor.sampleTime }
+            }
+        }
+        startSec = if (t >= 0) (t - t0) / 1_000_000.0 else startMs / 1000.0
 
         codec = MediaCodec.createDecoderByType(mime)
         codec.configure(fmt, null, null, 0)

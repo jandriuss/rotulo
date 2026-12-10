@@ -2310,12 +2310,21 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
       glog(`tarea: ${task}${nllbSrc?' + traducción directa '+nllbSrc+'→español':needMT?' + traducción en→es':''} (${langName(l)})`)};
     setLang(lang);
     await aiCall({type:'free',what:o.q==='max'?'mt':'nllb'});   // un solo traductor en memoria a la vez
-    const recheck=o.src==='auto'; let voicedN=0, doubt=null, redone=false, mtChain=Promise.resolve();
+    const recheck=o.src==='auto'; let voicedN=0, doubt=null, redone=false, mtChain=Promise.resolve(), eofRetry=false;
     let n=0;
     while(true){
       if(S.genStop)throw new Error('cancelado');   // «Pausar» aunque en ese instante no haya nada en proceso
       const w=queue.length?queue.shift():await win.next();
-      if(!w)break;
+      if(!w){
+        // ¿El audio «terminó» mucho antes que la película? (algunos .ts no permiten saltar bien)
+        const at=win.t||S.gen.cursor||0;
+        if(S.dur>0&&at<S.dur-90){
+          if(!eofRetry&&src.seek){eofRetry=true;glog(`el audio se cortó en ${fmt(at)} de ${fmt(S.dur)}: se vuelve a abrir en ese punto`);await mtChain;win.carry=new Float32Array(0);win.eof=false;win.t=await src.seek(at);continue}
+          throw new Error(`el audio de la película se cortó en ${fmt(at).replace(/\.\d$/,'')} de ${fmt(S.dur).replace(/\.\d$/,'')}. Lo hecho se guardó; toca «Continuar» para seguir`);
+        }
+        break;
+      }
+      eofRetry=false;
       const wd=w.audio.length/SR; n++; let job=null;
       if(rms(w.audio)>0.003){
         voicedN++;
@@ -2402,7 +2411,7 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
 }
 
 /* --- Diagnóstico: revisa cada pieza y deja el resultado en «Detalles técnicos» --- */
-const APP_BUILD='build-32';
+const APP_BUILD='build-33';
 async function runDiag(){
   const D=$('details'); if(D)D.open=true;
   const ok=(b,t)=>glog((b?'✔ ':'✘ ')+t);
