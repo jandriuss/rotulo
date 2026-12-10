@@ -227,11 +227,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         // La página NO se destruye: queda viva (el trabajo sigue) y se mostrará al volver a abrir la app
-        if (current === this) {
-            current = null
-            (Keep.web?.parent as? ViewGroup)?.removeView(Keep.web)
-            Keep.ctx?.baseContext = applicationContext
-        }
+        // (no se quita de la vista aquí: así se comportaba antes y la página seguía trabajando; se mueve al reabrir)
+        if (current === this) current = null
         super.onDestroy()
     }
 
