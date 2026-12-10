@@ -633,8 +633,11 @@ async function tsDuration(file){
   }catch(e){return 0}
 }
 function loadFile(f){
+  glog(`archivo elegido: ${f.name||'?'} · ${((f.size||0)/1048576).toFixed(0)} MB · tipo "${f.type||'?'}"`);
   if(/\.(srt|vtt)$/i.test(f.name||'')){importSubsFile(f);return}
-  if(S.exporting||S.gen.running)return;
+  if(S.exporting){toast('Espera a que termine de exportar');return}
+  if(S.gen.running){toast('Primero pausa los subtítulos que se están generando');glog('no se abrió: hay subtítulos generándose');return}
+  if(S.imp.running){S.impStop=true;andr('lCancel');W.pending.forEach(p=>p.rej(new Error('cancelado')));W.pending.clear();glog('se pausa la mejora para abrir otra película')}
   cancelConvert(true);
   if(S.url)URL.revokeObjectURL(S.url);
   andr('ffCleanup');
@@ -1405,7 +1408,7 @@ async function openCompat(why,opt={}){
   clearTimeout(loadWatch); S.loading='convert'; convCancelled=false;
   const name=S.name, ext=((name.match(/\.([a-z0-9]{1,6})$/i)||[])[1]||'').toUpperCase(), native=nativeFF();
   glog(`apertura directa falló (${why}): ${name} → FFmpeg ${native?'nativo':'wasm'}`);
-  $('#empty').classList.add('hidden'); const C=$('#convert'); C.classList.remove('hidden');
+  $('#empty').classList.add('hidden'); const C=$('#convert'); C.classList.remove('hidden'); stage.classList.remove('hidden');
   $('#cvTitle').textContent='Analizando '+(ext?'el formato '+ext:'el video')+'…';
   $('#cvText').textContent='El reproductor del teléfono no abre este archivo directamente. El original no se modifica.';
   $('#cvBar').style.width='0%'; $('#cvPct').textContent=native?'':'Cargando el convertidor…';
@@ -2412,7 +2415,7 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
 }
 
 /* --- Diagnóstico: revisa cada pieza y deja el resultado en «Detalles técnicos» --- */
-const APP_BUILD='build-34';
+const APP_BUILD='build-35';
 async function runDiag(){
   const D=$('details'); if(D)D.open=true;
   const ok=(b,t)=>glog((b?'✔ ':'✘ ')+t);
