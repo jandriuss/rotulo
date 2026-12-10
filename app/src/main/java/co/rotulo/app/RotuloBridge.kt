@@ -20,7 +20,11 @@ import java.io.OutputStream
  * El video exportado llega por partes en Base64 y se escribe directamente
  * en la Galería (Movies/Rotulo) mediante MediaStore, sin permisos extra.
  */
-class RotuloBridge(private val activity: MainActivity) {
+class RotuloBridge(first: MainActivity) {
+    // Siempre la pantalla visible: la página sobrevive cuando Rótulo se cierra y se vuelve a abrir
+    private val firstActivity = first
+    private val activity: MainActivity get() = MainActivity.current ?: firstActivity
+
 
     private var out: OutputStream? = null
     private var uri: Uri? = null

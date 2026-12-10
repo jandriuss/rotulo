@@ -4,6 +4,8 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.MutableContextWrapper
+import android.view.ViewGroup
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -40,30 +42,53 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val HOST = "appassets.androidplatform.net"
         private const val START_URL = "https://$HOST/assets/www/index.html"
+        /** Pantalla visible en este momento (la página y el puente le hablan siempre a esta). */
+        @Volatile var current: MainActivity? = null
     }
 
-    lateinit var web: WebView
-        private set
+    /**
+     * Una sola página para toda la vida del proceso. Si se cierra Rótulo desde «Recientes» mientras trabaja,
+     * el servicio en primer plano mantiene vivo el proceso y la página sigue generando; al volver a abrir la app
+     * se vuelve a mostrar ESA misma página (con su video y su avance), en vez de una nueva y vacía.
+     */
+    private object Keep {
+        var web: WebView? = null
+        var ctx: MutableContextWrapper? = null
+        var fileCallback: ValueCallback<Array<Uri>>? = null
+        @Volatile var sharedUri: Uri? = null
+        @Volatile var sharedMime: String = "video/mp4"
+        @Volatile var sharedName: String = "video.mp4"
+        @Volatile var currentUri: Uri? = null
+        @Volatile var currentName: String = ""
+        @Volatile var currentSize: Long = -1
+        @Volatile var pendingPick: Uri? = null
+        @Volatile var sharedLink: String? = null
+        var pcm: PcmReader? = null
+    }
 
-    private var fileCallback: ValueCallback<Array<Uri>>? = null
+    val web: WebView get() = Keep.web!!
+
+    private var fileCallback: ValueCallback<Array<Uri>>?
+        get() = Keep.fileCallback
+        set(v) { Keep.fileCallback = v }
 
     // Video recibido desde "Compartir" de otra app
-    @Volatile var sharedUri: Uri? = null
-    @Volatile var sharedMime: String = "video/mp4"
-    @Volatile var sharedName: String = "video.mp4"
+    var sharedUri: Uri? get() = Keep.sharedUri; set(v) { Keep.sharedUri = v }
+    var sharedMime: String get() = Keep.sharedMime; set(v) { Keep.sharedMime = v }
+    var sharedName: String get() = Keep.sharedName; set(v) { Keep.sharedName = v }
 
     // Último video abierto (para leer su audio de forma nativa)
-    @Volatile var currentUri: Uri? = null
-    @Volatile var currentName: String = ""
-    @Volatile var currentSize: Long = -1
+    var currentUri: Uri? get() = Keep.currentUri; set(v) { Keep.currentUri = v }
+    var currentName: String get() = Keep.currentName; set(v) { Keep.currentName = v }
+    var currentSize: Long get() = Keep.currentSize; set(v) { Keep.currentSize = v }
 
     // Archivo que se entregará al próximo "Abrir video" (videos recién descargados)
-    @Volatile var pendingPick: Uri? = null
+    var pendingPick: Uri? get() = Keep.pendingPick; set(v) { Keep.pendingPick = v }
     // Enlace recibido desde "Compartir" (texto) para descargar
-    @Volatile var sharedLink: String? = null
+    var sharedLink: String? get() = Keep.sharedLink; set(v) { Keep.sharedLink = v }
 
-    private val pcmLock = Any()
-    private var pcm: PcmReader? = null
+    private val pcmLock get() = Keep
+    private var pcm: PcmReader? get() = Keep.pcm; set(v) { Keep.pcm = v }
 
     private val pickFile =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
@@ -102,20 +127,31 @@ class MainActivity : ComponentActivity() {
             .addPathHandler("/ff/", FfHandler())
             .build()
 
-        web = KeepAliveWebView(this)
+        current = this
+        val reused = Keep.web != null
+        if (reused) {
+            // La página sigue viva (y quizá trabajando): se pasa a esta pantalla
+            (Keep.web!!.parent as? ViewGroup)?.removeView(Keep.web)
+            Keep.ctx?.baseContext = this
+        } else {
+            Keep.ctx = MutableContextWrapper(this)
+            Keep.web = KeepAliveWebView(Keep.ctx!!)
+        }
         setContentView(web)
 
-        web.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            mediaPlaybackRequiresUserGesture = false
-            allowFileAccess = false
-            allowContentAccess = false
+        if (!reused) {
+            web.settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                mediaPlaybackRequiresUserGesture = false
+                allowFileAccess = false
+                allowContentAccess = false
+            }
+            // Que el motor de IA no pierda prioridad cuando la app no está visible
+            web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+            web.addJavascriptInterface(RotuloBridge(this), "RotuloAndroid")
         }
-        // Que el motor de IA no pierda prioridad cuando la app no está visible
-        web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
-        web.addJavascriptInterface(RotuloBridge(this), "RotuloAndroid")
-        Downloader.listener = { o -> pushJs("__dlEvent", o.toString()) }
+        Downloader.listener = { o -> current?.pushJs("__dlEvent", o.toString()) }
 
         web.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(
@@ -177,12 +213,8 @@ class MainActivity : ComponentActivity() {
             if (web.canGoBack()) web.goBack() else moveTaskToBack(true)
         }
 
-        if (savedInstanceState != null) web.restoreState(savedInstanceState) else web.loadUrl(START_URL)
-    }
-
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        web.saveState(outState)
+        if (!reused) web.loadUrl(START_URL)
+        else sharedLink?.let { l -> sharedLink = null; pushJs("__rotuloLink", JSONObject.quote(l)) }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -194,8 +226,12 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        Downloader.listener = null
-        synchronized(pcmLock) { pcm?.close(); pcm = null }
+        // La página NO se destruye: queda viva (el trabajo sigue) y se mostrará al volver a abrir la app
+        if (current === this) {
+            current = null
+            (Keep.web?.parent as? ViewGroup)?.removeView(Keep.web)
+            Keep.ctx?.baseContext = applicationContext
+        }
         super.onDestroy()
     }
 
