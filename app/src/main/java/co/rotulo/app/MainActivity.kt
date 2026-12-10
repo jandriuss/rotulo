@@ -208,7 +208,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun rememberVideo(uri: Uri) {
-        currentUri = uri
         var name = ""; var size = -1L
         try {
             contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
@@ -218,6 +217,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
         } catch (_: Exception) { }
+        // Un archivo de subtítulos (.srt/.vtt) no reemplaza al video abierto: la página lo importa
+        if (Regex("(?i)\\.(srt|vtt|ass|ssa|sub)$").containsMatchIn(name)) return
+        currentUri = uri
         currentName = name; currentSize = size
     }
 
