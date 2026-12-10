@@ -748,6 +748,10 @@ $('#simple').addEventListener('click',e=>{
   if(a==='srt'){saveSrt();return}
 });
 setTimeout(applySimple,0);
+if(lsGet('rotulo:maxGuard')){lsDel('rotulo:maxGuard');lsSet('rotulo:noMax','1')}
+function lsGet(k){try{return localStorage.getItem(k)}catch(e){return null}}
+function lsSet(k,v){try{localStorage.setItem(k,v)}catch(e){}}
+function lsDel(k){try{localStorage.removeItem(k)}catch(e){}}
 /* Al abrir la app: ¿por qué se cerró la vez anterior? (lo informa Android) */
 setTimeout(()=>{
   if(!A())return;
@@ -2269,6 +2273,9 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
   const prog=mode==='resume'?loadProgress():null;
   if(mode!=='resume'&&S.subs.length&&!S.gen.confirm){S.gen.confirm=true;renderSubsTab();return}
   if(prog)S.genOpts=Object.assign({},S.genOpts,prog.opts);
+  if(A()&&S.genOpts.q==='max'&&lsGet('rotulo:noMax')){S.genOpts.q='small';if(prog){prog.opts.q='small'}
+    glog('«Máxima» hizo cerrar la app la vez anterior (el celular se quedó sin memoria) → se sigue con «Precisa»');
+    toast('La vez anterior «Máxima» hizo cerrar la app. Se sigue con «Precisa»; lo hecho se conserva.')}
   const o=S.genOpts;
   video.pause();
   const startSec=prog?prog.cursor:0;
@@ -2321,7 +2328,7 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
     let task, needMT, nllbSrc=null;
     const setLang=l=>{lang=l;S.gen.lang=l;W.prompt='';
       nllbSrc=(o.q==='max'&&!same&&l!=='es'&&NLLB_CODES[l])||null;
-      if(nllbSrc){task='transcribe';needMT=false}       // «Máxima»: se escribe en el idioma original y se traduce directo al español
+      if(nllbSrc){task='transcribe';needMT=false;lsSet('rotulo:maxGuard','1')}       // «Máxima»: se escribe en el idioma original y se traduce directo al español
       else{task=(same||l==='es'||l==='en')?'transcribe':'translate';needMT=!same&&l!=='es'}
       glog(`tarea: ${task}${nllbSrc?' + traducción directa '+nllbSrc+'→español':needMT?' + traducción en→es':''} (${langName(l)})`)};
     setLang(lang);
@@ -2421,13 +2428,14 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
     refreshAll(); if(paused)toast('Pausado: puedes continuar cuando quieras');
     andr('workEnd',paused?'Subtítulos en pausa':'No se pudieron generar los subtítulos',false);
   }finally{
+    lsDel('rotulo:maxGuard');
     try{src&&src.close()}catch(e){}
     try{wake&&wake.release()}catch(e){}
   }
 }
 
 /* --- Diagnóstico: revisa cada pieza y deja el resultado en «Detalles técnicos» --- */
-const APP_BUILD='build-36';
+const APP_BUILD='build-37';
 async function runDiag(){
   const D=$('details'); if(D)D.open=true;
   const ok=(b,t)=>glog((b?'✔ ':'✘ ')+t);
@@ -2591,7 +2599,9 @@ SP.addEventListener('click',e=>{
   if(a==='diag'){runDiag();return}
   if(a==='copylog'){const t=diag.join('\n');(navigator.clipboard&&navigator.clipboard.writeText(t).then(()=>toast('Detalles copiados'),()=>toast('No se pudo copiar; selecciónalos y cópialos a mano')))||toast('Selecciona el texto y cópialo');return}
   if(a==='clear'){S.subs=[];clearProgress();commit();refreshAll();toast('Subtítulos borrados (puedes deshacer)');return}
-  if(b.dataset.gq){S.genOpts.q=b.dataset.gq;renderSubsTab();return}
+  if(b.dataset.gq){S.genOpts.q=b.dataset.gq;
+    if(b.dataset.gq==='max'&&lsGet('rotulo:noMax')){lsDel('rotulo:noMax');toast('Ojo: la última vez «Máxima» hizo cerrar la app por falta de memoria.')}
+    renderSubsTab();return}
   if(b.dataset.sp){Object.assign(st,SUB_PRESETS[+b.dataset.sp].p);commit();renderSubsTab();return}
   if(b.dataset.sflip){st[b.dataset.sflip]=!st[b.dataset.sflip];commit();renderSubsTab();return}
   if(b.dataset.sset){st[b.dataset.sset]=b.dataset.v;commit();renderSubsTab();return}
