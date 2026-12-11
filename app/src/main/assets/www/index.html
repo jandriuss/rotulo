@@ -2283,6 +2283,13 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
   if(S.gen.running||!S.url)return;
   const prog=mode==='resume'?loadProgress():null;
   if(mode!=='resume'&&S.subs.length&&!S.gen.confirm){S.gen.confirm=true;renderSubsTab();return}
+  if(mode!=='resume'&&S.subs.length)glog(`se empiezan subtítulos nuevos: se reemplazan los ${S.subs.length} que había`);
+  if(S.imp.running){   // la mejora y la creación usan el mismo motor del celular: nunca a la vez
+    glog('se pausa la mejora de la traducción para crear los subtítulos (no pueden ir a la vez)');
+    S.impStop=true;andr('lCancel');W.pending.forEach(p=>p.rej(new Error('cancelado')));W.pending.clear();
+    for(let i=0;i<150&&S.imp.running;i++)await sleep(100);
+    if(S.imp.running){toast('Espera un momento: se está deteniendo la mejora');return}
+  }
   if(prog)S.genOpts=Object.assign({},S.genOpts,prog.opts);
   if(A()&&S.genOpts.q==='max'&&lsGet('rotulo:noMax')){S.genOpts.q='small';if(prog){prog.opts.q='small'}
     glog('«Máxima» hizo cerrar la app la vez anterior (el celular se quedó sin memoria) → se sigue con «Precisa»');
@@ -2446,7 +2453,7 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
 }
 
 /* --- Diagnóstico: revisa cada pieza y deja el resultado en «Detalles técnicos» --- */
-const APP_BUILD='build-38';
+const APP_BUILD='build-39';
 async function runDiag(){
   const D=$('details'); if(D)D.open=true;
   const ok=(b,t)=>glog((b?'✔ ':'✘ ')+t);
@@ -2593,7 +2600,7 @@ SP.addEventListener('click',e=>{
   const b=e.target.closest('button'); if(!b)return;
   const a=b.dataset.sa, st=S.subStyle;
   if(a==='open'){fileInput.click();return}
-  if(a==='gen'){if(loadProgress()&&!S.gen.confirm){clearProgress();S.gen.confirm=!!S.subs.length}generateSubs('new');return}
+  if(a==='gen'){glog('tocaste «Crear subtítulos»');if(loadProgress()&&!S.gen.confirm){clearProgress();S.gen.confirm=!!S.subs.length}generateSubs('new');return}
   if(a==='resume'){generateSubs('resume');return}
   if(a==='nogen'){S.gen.confirm=false;renderSubsTab();return}
   if(a==='cancel'){S.genStop=true;killWorker();return}
