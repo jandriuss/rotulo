@@ -343,10 +343,10 @@ class MainActivity : ComponentActivity() {
                     "open" -> synchronized(pcmLock) {
                         pcm?.close(); pcm = null
                         val uri = currentUri ?: return json(JSONObject().put("ok", false).put("error", "no hay video abierto"))
-                        val r = PcmReader(this@MainActivity, uri, parts.getOrNull(1)?.toLongOrNull() ?: 0L)
+                        val r = PcmReader(this@MainActivity, uri, parts.getOrNull(1)?.toLongOrNull() ?: 0L, parts.getOrNull(2)?.toLongOrNull() ?: 0L)
                         pcm = r
                         json(JSONObject().put("ok", true).put("startSec", r.startSec).put("rate", r.srcRate)
-                            .put("channels", r.channels).put("mime", r.mime).put("durationSec", r.durationUs / 1e6))
+                            .put("channels", r.channels).put("mime", r.mime).put("durationSec", r.durationUs / 1e6).put("note", r.takeNote()))
                     }
                     "next" -> synchronized(pcmLock) {
                         val r = pcm ?: return json(JSONObject().put("ok", false).put("error", "audio no abierto"))
@@ -358,8 +358,10 @@ class MainActivity : ComponentActivity() {
                             bytes[2 * i] = (v and 0xff).toByte()
                             bytes[2 * i + 1] = ((v shr 8) and 0xff).toByte()
                         }
+                        val note = r.takeNote()
                         WebResourceResponse("application/octet-stream", null, ByteArrayInputStream(bytes))
-                            .apply { responseHeaders = mapOf("Cache-Control" to "no-store") }
+                            .apply { responseHeaders = if (note.isEmpty()) mapOf("Cache-Control" to "no-store")
+                                else mapOf("Cache-Control" to "no-store", "X-Rotulo-Note" to java.net.URLEncoder.encode(note, "UTF-8")) }
                     }
                     "close" -> synchronized(pcmLock) {
                         pcm?.close(); pcm = null

@@ -1856,8 +1856,9 @@ function nativeAudioOk(){return !!(S.file&&andr('nativeAudioFor',S.file.name||''
 class NativeSource{              // App Android: MediaExtractor + MediaCodec, por partes
   constructor(){this.label='lector nativo de Android'}
   async open(startSec){
-    const r=await fetch('/pcm/open/'+Math.round(startSec*1000),{cache:'no-store'});
+    const r=await fetch('/pcm/open/'+Math.round(startSec*1000)+'/'+Math.round((S.dur||0)*1000),{cache:'no-store'});
     const j=await r.json(); if(!j.ok)throw new Error(j.error||'no se pudo leer el audio');
+    if(j.note)glog('audio: '+j.note);
     glog(`audio nativo: ${j.rate} Hz, ${j.channels} canal(es), ${j.mime||''}, inicio ${fmt(j.startSec)}`);
     this.t=j.startSec??startSec; return this.t;
   }
@@ -1870,6 +1871,7 @@ class NativeSource{              // App Android: MediaExtractor + MediaCodec, po
       glog('el lector de audio se cerró ('+(j.error||'?')+'); se reabre en '+fmt(this.t||0));
       await this.open(this.t||0); return this.read(n,true);
     }
+    {const nt=r.headers.get('x-rotulo-note');if(nt)try{glog('audio: '+decodeURIComponent(nt.replace(/\+/g,' ')))}catch(e){}}
     const i16=new Int16Array(await r.arrayBuffer()), f=new Float32Array(i16.length);
     this.t=(this.t||0)+i16.length/SR;
     for(let i=0;i<i16.length;i++)f[i]=i16[i]/32768;
@@ -2461,7 +2463,7 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
 }
 
 /* --- Diagnóstico: revisa cada pieza y deja el resultado en «Detalles técnicos» --- */
-const APP_BUILD='build-41';
+const APP_BUILD='build-42';
 async function runDiag(){
   const D=$('details'); if(D)D.open=true;
   const ok=(b,t)=>glog((b?'✔ ':'✘ ')+t);
