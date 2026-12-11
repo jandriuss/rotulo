@@ -117,6 +117,9 @@ class RotuloBridge(first: MainActivity) {
 
     /** Por qué se cerró la app las últimas veces (JSON); `since` = milisegundos de la última consulta. */
     @JavascriptInterface fun exitInfo(since: String): String = CrashInfo.take(activity, since.toLongOrNull() ?: 0L)
+    @JavascriptInterface fun logAppend(line: String) = CrashInfo.logAppend(activity, line)
+    @JavascriptInterface fun prevLog(): String = CrashInfo.prevLog(activity)
+    @JavascriptInterface fun memInfo(): String = CrashInfo.mem(activity)
 
     // --- Motor de voz nativo (whisper.cpp) ---
     @JavascriptInterface fun wInfo(): String = WhisperNative.info(activity)

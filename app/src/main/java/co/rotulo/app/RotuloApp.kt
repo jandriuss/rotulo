@@ -28,6 +28,7 @@ class RotuloApp : Application() {
     override fun onCreate() {
         super.onCreate()
         CrashInfo.install(this)
+        if (android.os.Build.VERSION.SDK_INT < 28 || Application.getProcessName() == packageName) CrashInfo.rotateLog(this)
         Thread({
             try {
                 YoutubeDL.getInstance().init(this)

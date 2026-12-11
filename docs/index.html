@@ -758,6 +758,9 @@ setTimeout(()=>{try{
   el.innerHTML='<b>Tienes subtítulos a medias:</b>'+items.slice(0,3).map(x=>`<br>• ${esc(x.name.length>60?x.name.slice(0,57)+'…':x.name)} — va en ${fmt(x.cur)} de ${fmt(x.dur)} (${x.n} subtítulos)`).join('')+'<br>Vuelve a elegir ese mismo video y sigue solo desde ahí; no se pierde nada.';
   el.classList.remove('hidden');
 }catch(e){}},300);
+/* Memoria del celular mientras trabaja: si Android cierra la app, queda el rastro en el registro */
+function memLog(why){if(!A())return;try{const m=JSON.parse(andr('memInfo')||'{}');if(m.total)glog(`memoria${why?' ('+why+')':''}: libre ${m.libre} de ${m.total} MB${m.baja?' · ¡BAJA!':''} · Rótulo ${m.app} MB`)}catch(e){}}
+setInterval(()=>{if(S.gen.running||S.imp.running)memLog()},180000);
 /* «Máxima» ya no se usa en el celular: se borran sus archivos (~900 MB) */
 setTimeout(async()=>{if(!A())return;let n=0;
   try{for(const k of await caches.keys()){const c=await caches.open(k);for(const r of await c.keys())if(/nllb-200/.test(r.url)){await c.delete(r);n++}}}catch(e){}
@@ -776,6 +779,8 @@ setTimeout(()=>{
   list.forEach(x=>{x.msg=x.msg.replace(/ · \[REMOVE TASK\] remove task$/,'')});
   for(const x of list)glog(`[${new Date(x.t).toLocaleString('es-CO')}] ${x.msg}`);
   try{localStorage.setItem('rotulo:exitSeen',String(Math.max(...list.map(x=>x.t))))}catch(e){}
+  const prev=(andr('prevLog')||'').split('\n').filter(Boolean);
+  if(prev.length){glog('── lo último que hizo la app antes de cerrarse ──');prev.slice(-80).forEach(l=>glog('  '+l));glog('── fin de la vez anterior ──')}
   const bad=list.filter(x=>!/normalmente|la cerraste|detenida desde/.test(x.msg));
   if(bad.length)toast('La última vez Rótulo se cerró: '+bad[bad.length-1].msg.replace(/^la app se cerró: /,'')+'. Lo hecho quedó guardado.');
 },1200);
@@ -1630,7 +1635,7 @@ function andr(fn,...args){try{const a=A();if(a&&typeof a[fn]==='function')return
 
 /* --- Registro técnico (para diagnosticar en el teléfono) --- */
 const diag=[];
-function glog(m){const t=new Date().toTimeString().slice(0,8);diag.push(`[${t}] ${m}`);if(diag.length>300)diag.shift();console.log('[Rótulo]',m);const el=$('#genLog');if(el)el.textContent=diag.join('\n');const sl=$('#sLog');if(sl)sl.textContent=diag.join('\n')}
+function glog(m){const t=new Date().toTimeString().slice(0,8);diag.push(`[${t}] ${m}`);try{window.RotuloAndroid&&window.RotuloAndroid.logAppend(`[${t}] ${m}`)}catch(e){}if(diag.length>300)diag.shift();console.log('[Rótulo]',m);const el=$('#genLog');if(el)el.textContent=diag.join('\n');const sl=$('#sLog');if(sl)sl.textContent=diag.join('\n')}
 
 /* --- Motor de IA: preferir la copia local (app Android / GitHub Pages) a la del CDN --- */
 let tjsResolved=null;
@@ -2201,7 +2206,7 @@ async function improveSubs(){
   const lang=(S.gen.done&&S.gen.done.lang)||(loadProgress()||{}).lang||S.genOpts.src;
   S.imp={running:true,msg:'Preparando el modelo de lenguaje…',t0:performance.now(),n0:impCounts().done};S.impStop=false;renderSubsTab();
   andr('workStart','Mejorando la traducción de '+S.name);
-  glog('===== mejora de la traducción (modelo de lenguaje) =====');
+  glog('===== mejora de la traducción (modelo de lenguaje) =====');setTimeout(()=>{if(S.imp.running)memLog('con el modelo de lenguaje')},40000);
   try{
     await wCall('lPrepare');
     const list=S.subs.filter(c=>c.orig);
@@ -2305,7 +2310,7 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
   S.gen={running:true,msg:'Preparando…',p:startSec/S.dur,t0:performance.now(),startSec,cursor:startSec,lang:prog?prog.lang:null};
   renderSubsTab();renderTimeline();
   glog(`inicio: ${S.name} (${fmt(S.dur)}, ${(S.file&&S.file.size/1048576||0).toFixed(0)} MB) · idioma=${o.src} · salida=${o.tgt} · precisión=${o.q}${prog?' · continúa desde '+fmt(startSec):''}`);
-  glog(`entorno: ${navigator.userAgent.replace(/^Mozilla\/5\.0 /,'')} · aislado=${!!self.crossOriginIsolated}`);
+  glog(`entorno: ${navigator.userAgent.replace(/^Mozilla\/5\.0 /,'')} · aislado=${!!self.crossOriginIsolated}`);memLog('al empezar');
   let wake=null;try{wake=await navigator.wakeLock.request('screen')}catch(e){}
   andr('workStart','Generando subtítulos de '+S.name);
   let src=null,lastNotify=0,paused=false;
@@ -2456,7 +2461,7 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
 }
 
 /* --- Diagnóstico: revisa cada pieza y deja el resultado en «Detalles técnicos» --- */
-const APP_BUILD='build-40';
+const APP_BUILD='build-41';
 async function runDiag(){
   const D=$('details'); if(D)D.open=true;
   const ok=(b,t)=>glog((b?'✔ ':'✘ ')+t);

@@ -21,6 +21,39 @@ object CrashInfo {
         try { notes(c).appendText("${System.currentTimeMillis()}\t$msg\n") } catch (_: Exception) { }
     }
 
+    // ---- Registro técnico que sobrevive al cierre: la sesión anterior queda en registro_anterior.txt ----
+    private fun logNow(c: Context) = File(c.filesDir, "registro_actual.txt")
+    private fun logPrev(c: Context) = File(c.filesDir, "registro_anterior.txt")
+    private val logLock = Any()
+
+    /** Al arrancar el proceso: lo de la sesión anterior pasa a «anterior». */
+    fun rotateLog(c: Context) = synchronized(logLock) {
+        try { val n = logNow(c); if (n.exists() && n.length() > 0) { logPrev(c).delete(); n.renameTo(logPrev(c)) } } catch (_: Exception) { }
+    }
+
+    fun logAppend(c: Context, line: String) = synchronized(logLock) {
+        try {
+            val f = logNow(c)
+            if (f.length() > 1_500_000) { val keep = f.readText().takeLast(700_000); f.writeText(keep.substringAfter('\n')) }
+            f.appendText(line + "\n")
+        } catch (_: Exception) { }
+    }
+
+    fun prevLog(c: Context): String = synchronized(logLock) {
+        try { val f = logPrev(c); if (!f.exists()) "" else f.readText().lines().takeLast(400).joinToString("\n") } catch (_: Exception) { "" }
+    }
+
+    /** Memoria del celular y de la app, en MB. */
+    fun mem(c: Context): String {
+        return try {
+            val am = c.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            val mi = ActivityManager.MemoryInfo(); am.getMemoryInfo(mi)
+            val pss = try { am.getProcessMemoryInfo(intArrayOf(android.os.Process.myPid()))[0].totalPss / 1024 } catch (_: Exception) { -1 }
+            JSONObject().put("libre", mi.availMem / 1048576).put("total", mi.totalMem / 1048576)
+                .put("umbral", mi.threshold / 1048576).put("baja", mi.lowMemory).put("app", pss).toString()
+        } catch (e: Exception) { "{}" }
+    }
+
     fun install(app: Context) {
         val prev = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
