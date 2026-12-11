@@ -758,6 +758,10 @@ setTimeout(()=>{try{
   el.innerHTML='<b>Tienes subtítulos a medias:</b>'+items.slice(0,3).map(x=>`<br>• ${esc(x.name.length>60?x.name.slice(0,57)+'…':x.name)} — va en ${fmt(x.cur)} de ${fmt(x.dur)} (${x.n} subtítulos)`).join('')+'<br>Vuelve a elegir ese mismo video y sigue solo desde ahí; no se pierde nada.';
   el.classList.remove('hidden');
 }catch(e){}},300);
+/* «Máxima» ya no se usa en el celular: se borran sus archivos (~900 MB) */
+setTimeout(async()=>{if(!A())return;let n=0;
+  try{for(const k of await caches.keys()){const c=await caches.open(k);for(const r of await c.keys())if(/nllb-200/.test(r.url)){await c.delete(r);n++}}}catch(e){}
+  if(n)glog(`se borraron los archivos de «Máxima» (${n}); ya no se usa en el celular`)},4000);
 if(lsGet('rotulo:maxGuard')){lsDel('rotulo:maxGuard');lsSet('rotulo:noMax','1');setTimeout(()=>glog('la vez anterior la app se cerró con «Máxima» cargada → al continuar se usará «Precisa»'),1500)}
 function lsGet(k){try{return localStorage.getItem(k)}catch(e){return null}}
 function lsSet(k,v){try{localStorage.setItem(k,v)}catch(e){}}
@@ -2291,9 +2295,8 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
     if(S.imp.running){toast('Espera un momento: se está deteniendo la mejora');return}
   }
   if(prog)S.genOpts=Object.assign({},S.genOpts,prog.opts);
-  if(A()&&S.genOpts.q==='max'&&lsGet('rotulo:noMax')){S.genOpts.q='small';if(prog){prog.opts.q='small'}
-    glog('«Máxima» hizo cerrar la app la vez anterior (el celular se quedó sin memoria) → se sigue con «Precisa»');
-    toast('La vez anterior «Máxima» hizo cerrar la app. Se sigue con «Precisa»; lo hecho se conserva.')}
+  if(A()&&S.genOpts.q==='max'){S.genOpts.q='small';if(prog){prog.opts.q='small'}   // «Máxima» agota la memoria del celular (build-38)
+    glog('«Máxima» no se usa en el celular (agota la memoria y Android cierra todo) → se sigue con «Precisa»')}
   const o=S.genOpts;
   video.pause();
   const startSec=prog?prog.cursor:0;
@@ -2453,7 +2456,7 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
 }
 
 /* --- Diagnóstico: revisa cada pieza y deja el resultado en «Detalles técnicos» --- */
-const APP_BUILD='build-39';
+const APP_BUILD='build-40';
 async function runDiag(){
   const D=$('details'); if(D)D.open=true;
   const ok=(b,t)=>glog((b?'✔ ':'✘ ')+t);
@@ -2531,6 +2534,7 @@ function renderSubsTab(){
   if(!S.url){P.innerHTML=`<div class="gen"><h3>Subtítulos automáticos</h3><p class="note">Abre un video: Rótulo escucha lo que se dice, escribe los subtítulos y los traduce al español, todo dentro de tu dispositivo.</p><button class="btn primary" data-sa="open">Elegir video</button>
     <details style="margin-top:10px"><summary class="note" style="cursor:pointer;margin:0">Detalles técnicos</summary><pre id="genLog" style="white-space:pre-wrap;font-size:11px;color:var(--muted);max-height:180px;overflow:auto">${esc(diag.join('\n'))}</pre><button class="btn sm" data-sa="copylog">Copiar detalles</button> <button class="btn sm" data-sa="diag">Probar la app</button></details></div>`;return}
   const o=S.genOpts, g=S.gen, isAndroid=!!A(), prog=!g.running?loadProgress():null;
+  if(isAndroid&&o.q==='max')o.q='small';
   let h=`<div class="gen"><h3>Subtítulos automáticos</h3>`;
   if(g.running){
     h+=`<div class="gen-run"><div class="stage" id="genMsg">${esc(g.msg||'')}</div><div class="bar"><div id="genBar" style="width:${(g.p||0)*100}%"></div></div>
@@ -2543,8 +2547,8 @@ function renderSubsTab(){
     ${S.compat&&S.compat.placeholder?'<div class="warn" style="margin-bottom:10px">Modo solo subtítulos: este formato no se puede reproducir en el teléfono, así que verás una imagen fija. Los subtítulos salen del audio original; al terminar usa «Descargar .srt» y ábrelo con la película en VLC o MX Player.</div>':''}
     <div class="row"><label class="fld grow"><span>Idioma del video</span><select data-go="src">${Object.entries(LANGS).map(([k,v])=>`<option value="${k}" ${k===o.src?'selected':''}>${v}</option>`).join('')}</select></label>
     <label class="fld grow"><span>Subtítulos en</span><select data-go="tgt"><option value="es" ${o.tgt==='es'?'selected':''}>Español (traducir)</option><option value="same" ${o.tgt==='same'?'selected':''}>El idioma del video (sin traducir)</option></select></label></div>
-    <div class="fld"><span>Precisión</span><div class="seg"><button data-gq="base" class="${o.q==='base'?'on':''}">Rápida</button><button data-gq="small" class="${o.q==='small'?'on':''}">Precisa</button><button data-gq="max" class="${o.q==='max'?'on':''}">Máxima</button></div></div>
-    <p class="note">La primera vez se descargan los modelos de IA: unos 150 MB en «Rápida», unos 350 MB en «Precisa» y algo más de 1 GB en «Máxima» (aproximado; usa wifi). Después quedan guardados en el dispositivo. «Máxima» escribe en el idioma original y lo traduce directo al español, sin pasar por inglés; es la más lenta.</p>`;
+    <div class="fld"><span>Precisión</span><div class="seg"><button data-gq="base" class="${o.q==='base'?'on':''}">Rápida</button><button data-gq="small" class="${o.q==='small'?'on':''}">Precisa</button>${isAndroid?'':`<button data-gq="max" class="${o.q==='max'?'on':''}">Máxima</button>`}</div></div>
+    <p class="note">La primera vez se descargan los modelos de IA: unos 150 MB en «Rápida», unos 350 MB en «Precisa» y ${isAndroid?'el modelo de lenguaje que corrige la traducción, unos 2 GB':'algo más de 1 GB en «Máxima»'} (aproximado; usa wifi). Después quedan guardados en el dispositivo.${isAndroid?'':' «Máxima» escribe en el idioma original y lo traduce directo al español, sin pasar por inglés; es la más lenta.'}</p>`;
     if(false)h+=`<div class="warn">Este video dura ${fmt(S.dur).replace(/\.\d$/,'')}. ${isAndroid?'Ábrelo con el botón «Abrir video» de la app para que pueda leer el audio por partes.':`En el navegador el máximo es ${WEB_MAX_SEC/60} minutos; para películas usa la app Android.`}</div>`;
     if(prog&&prog.cursor<S.dur-1){
       h+=`<div class="warn">Quedó un proceso en pausa en ${fmt(prog.cursor).replace(/\.\d$/,'')} de ${fmt(S.dur).replace(/\.\d$/,'')} (${prog.subs.length} subtítulos).</div>
@@ -2560,7 +2564,7 @@ function renderSubsTab(){
       if(d.detected)h+=`<p class="note" style="margin-top:6px">${d.detectFail?'No se pudo detectar el idioma y se usó inglés. ':''}Si el idioma no es el correcto, elígelo arriba y genera de nuevo.</p>`;
     }
   }
-  if(!g.running)h+=renderCmp();
+  if(!g.running&&!isAndroid)h+=renderCmp();
   h+=`<details style="margin-top:10px"><summary class="note" style="cursor:pointer;margin:0">Detalles técnicos</summary><pre id="genLog" style="white-space:pre-wrap;font-size:11px;color:var(--muted);max-height:180px;overflow:auto">${esc(diag.join('\n'))}</pre><button class="btn sm" data-sa="copylog">Copiar detalles</button> <button class="btn sm" data-sa="diag">Probar la app</button></details>`;
   h+=`</div>`;
   if(S.subs.length&&S.subStyle&&!g.running){
