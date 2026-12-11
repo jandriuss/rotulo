@@ -217,6 +217,7 @@ textarea{resize:vertical;min-height:58px;font-size:16px}
         <div class="mark">R</div>
         <h2>Abre un video para empezar</h2>
         <p>Rótulo escucha el video, crea los subtítulos y los traduce al español. También puedes agregar títulos y stickers.</p>
+        <div id="pendingNote" class="hidden" style="background:var(--panel2,#222);border-radius:10px;padding:10px 12px;margin:6px 0 10px;text-align:left;font-size:14px;line-height:1.4"></div>
         <button class="btn primary" id="btnOpen2">Elegir video</button>
         <button class="btn" id="btnDl2">Descargar de internet</button>
         <small>El video se procesa en tu dispositivo; no se sube a ningún servidor.</small>
@@ -748,7 +749,16 @@ $('#simple').addEventListener('click',e=>{
   if(a==='srt'){saveSrt();return}
 });
 setTimeout(applySimple,0);
-if(lsGet('rotulo:maxGuard')){lsDel('rotulo:maxGuard');lsSet('rotulo:noMax','1')}
+/* Al abrir: ¿quedó una película a medias? Android olvida el archivo si la app se cierra del todo */
+setTimeout(()=>{try{
+  const el=$('#pendingNote');if(!el||S.url)return;const items=[];
+  for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);const m=/^rotulo:prog:rotulo:v1:(.*):([\d.]+)$/.exec(k||'');if(!m)continue;
+    try{const o=JSON.parse(localStorage.getItem(k));if(o&&o.v===1&&o.cursor>0)items.push({name:m[1],dur:+m[2],cur:o.cursor,n:(o.subs||[]).length})}catch(e){}}
+  if(!items.length)return;
+  el.innerHTML='<b>Tienes subtítulos a medias:</b>'+items.slice(0,3).map(x=>`<br>• ${esc(x.name.length>60?x.name.slice(0,57)+'…':x.name)} — va en ${fmt(x.cur)} de ${fmt(x.dur)} (${x.n} subtítulos)`).join('')+'<br>Vuelve a elegir ese mismo video y sigue solo desde ahí; no se pierde nada.';
+  el.classList.remove('hidden');
+}catch(e){}},300);
+if(lsGet('rotulo:maxGuard')){lsDel('rotulo:maxGuard');lsSet('rotulo:noMax','1');setTimeout(()=>glog('la vez anterior la app se cerró con «Máxima» cargada → al continuar se usará «Precisa»'),1500)}
 function lsGet(k){try{return localStorage.getItem(k)}catch(e){return null}}
 function lsSet(k,v){try{localStorage.setItem(k,v)}catch(e){}}
 function lsDel(k){try{localStorage.removeItem(k)}catch(e){}}
@@ -758,7 +768,8 @@ setTimeout(()=>{
   let since=0;try{since=+localStorage.getItem('rotulo:exitSeen')||0}catch(e){}
   let list=[];try{list=JSON.parse(andr('exitInfo',String(since))||'[]')}catch(e){}
   if(!list.length)return;
-  list.sort((a,b)=>a.t-b.t);
+  list.sort((a,b)=>a.t-b.t);{const seen=new Set();list=list.filter(x=>{const k=x.t+x.msg;if(seen.has(k))return false;seen.add(k);return true})}
+  list.forEach(x=>{x.msg=x.msg.replace(/ · \[REMOVE TASK\] remove task$/,'')});
   for(const x of list)glog(`[${new Date(x.t).toLocaleString('es-CO')}] ${x.msg}`);
   try{localStorage.setItem('rotulo:exitSeen',String(Math.max(...list.map(x=>x.t))))}catch(e){}
   const bad=list.filter(x=>!/normalmente|la cerraste|detenida desde/.test(x.msg));
@@ -2435,7 +2446,7 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
 }
 
 /* --- Diagnóstico: revisa cada pieza y deja el resultado en «Detalles técnicos» --- */
-const APP_BUILD='build-37';
+const APP_BUILD='build-38';
 async function runDiag(){
   const D=$('details'); if(D)D.open=true;
   const ok=(b,t)=>glog((b?'✔ ':'✘ ')+t);

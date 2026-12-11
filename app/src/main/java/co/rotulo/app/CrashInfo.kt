@@ -48,7 +48,9 @@ object CrashInfo {
                     ApplicationExitInfo.REASON_CRASH -> "error de la app (Java)"
                     ApplicationExitInfo.REASON_CRASH_NATIVE -> "error en un motor nativo (voz o modelo de lenguaje)"
                     ApplicationExitInfo.REASON_ANR -> "la app dejó de responder"
-                    ApplicationExitInfo.REASON_USER_REQUESTED -> "la cerraste tú (o se forzó la detención)"
+                    ApplicationExitInfo.REASON_USER_REQUESTED ->
+                        if (x.description?.contains("remove task", true) == true) "la quitaste de las apps recientes (deslizar o «Cerrar todo»)"
+                        else "la cerraste tú (o se forzó la detención)"
                     ApplicationExitInfo.REASON_USER_STOPPED -> "detenida desde Ajustes"
                     ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "Android la cerró por usar demasiados recursos"
                     ApplicationExitInfo.REASON_SIGNALED -> "Android la detuvo (señal ${x.status})"
