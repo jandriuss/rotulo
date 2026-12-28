@@ -11,6 +11,34 @@
 static volatile bool g_abort = false;
 static bool abort_cb(void *ud) { (void) ud; return g_abort; }
 
+// --- Detector de voz (Silero): dice si en un tramo alguien habla, para no «escuchar» música, gemidos o silencio ---
+static struct whisper_vad_context *g_vad = NULL;
+#define VAD_HOP 512                    // muestras por cada probabilidad (32 ms a 16 kHz)
+
+JNIEXPORT jboolean JNICALL
+Java_co_rotulo_app_WhisperNative_nVadInit(JNIEnv *env, jclass cls, jstring path) {
+    (void) cls;
+    if (g_vad) return JNI_TRUE;
+    const char *p = (*env)->GetStringUTFChars(env, path, NULL);
+    struct whisper_vad_context_params cp = whisper_vad_default_context_params();
+    cp.n_threads = 1; cp.use_gpu = false;
+    g_vad = whisper_vad_init_from_file_with_params(p, cp);
+    (*env)->ReleaseStringUTFChars(env, path, p);
+    return g_vad ? JNI_TRUE : JNI_FALSE;
+}
+
+// Un carácter japonés ocupa 3 bytes y whisper puede partirlo entre dos segmentos: devuelve cuántos bytes del final
+// están incompletos, para pasarlos al segmento siguiente (si no, se ven como «�»)
+static size_t utf8_tail(const char *s, size_t n) {
+    for (size_t k = 1; k <= 3 && k <= n; k++) {
+        unsigned char c = (unsigned char) s[n - k];
+        if ((c & 0xC0) == 0x80) continue;                       // byte de continuación: seguir hacia atrás
+        size_t need = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+        return need > k ? k : 0;
+    }
+    return 0;
+}
+
 // Convierte audio PCM 16 bits mono 16 kHz a float [-1, 1]
 static float *to_float(JNIEnv *env, jshortArray pcm, int *n_out) {
     jsize n = (*env)->GetArrayLength(env, pcm);
@@ -104,10 +132,24 @@ Java_co_rotulo_app_WhisperNative_nDetect(JNIEnv *env, jclass cls, jlong ctxp, js
 // Se devuelve como bytes UTF-8: whisper puede cortar un carácter japonés entre segmentos y NewStringUTF fallaría.
 JNIEXPORT jbyteArray JNICALL
 Java_co_rotulo_app_WhisperNative_nTranscribe(JNIEnv *env, jclass cls, jlong ctxp, jshortArray pcm, jstring jlang,
-                                             jboolean translate, jstring jprompt, jint threads, jint beam) {
+                                             jboolean translate, jstring jprompt, jint threads, jint beam, jboolean vad) {
     (void) cls;
     struct whisper_context *ctx = (struct whisper_context *) (intptr_t) ctxp;
     int n = 0; float *f = to_float(env, pcm, &n);
+    // Con el detector de voz: si en todo el tramo no habla nadie, no se gasta tiempo en transcribirlo
+    const float *vp = NULL; int nvp = 0; double speech = -1;
+    if (vad && g_vad && whisper_vad_detect_speech(g_vad, f, n)) {
+        vp = whisper_vad_probs(g_vad); nvp = whisper_vad_n_probs(g_vad);
+        int k = 0; for (int i = 0; i < nvp; i++) if (vp[i] >= 0.35f) k++;
+        speech = k * (double) VAD_HOP / 16000.0;
+        if (speech < 0.25) {
+            free(f);
+            const char *none = "{\"ok\":true,\"lang\":\"\",\"segs\":[],\"sp\":0,\"skip\":true}";
+            jbyteArray o = (*env)->NewByteArray(env, (jsize) strlen(none));
+            (*env)->SetByteArrayRegion(env, o, 0, (jsize) strlen(none), (const jbyte *) none);
+            return o;
+        }
+    }
     const char *lang = (*env)->GetStringUTFChars(env, jlang, NULL);
     const char *prompt = jprompt ? (*env)->GetStringUTFChars(env, jprompt, NULL) : NULL;
 
@@ -140,13 +182,26 @@ Java_co_rotulo_app_WhisperNative_nTranscribe(JNIEnv *env, jclass cls, jlong ctxp
         char tmp[96];
         json_raw(&buf, &len, &cap, "{\"ok\":true,\"lang\":");
         json_str(&buf, &len, &cap, whisper_lang_str(whisper_full_lang_id(ctx)) ? whisper_lang_str(whisper_full_lang_id(ctx)) : "");
+        if (speech >= 0) { snprintf(tmp, sizeof tmp, ",\"sp\":%.1f", speech); json_raw(&buf, &len, &cap, tmp); }
         json_raw(&buf, &len, &cap, ",\"segs\":[");
+        char carry[4]; size_t ncarry = 0;                       // bytes de un carácter partido
         int ns = whisper_full_n_segments(ctx);
         for (int i = 0; i < ns; i++) {
-            snprintf(tmp, sizeof tmp, "%s{\"t0\":%.2f,\"t1\":%.2f,\"text\":", i ? "," : "",
-                     whisper_full_get_segment_t0(ctx, i) / 100.0, whisper_full_get_segment_t1(ctx, i) / 100.0);
+            double t0 = whisper_full_get_segment_t0(ctx, i) / 100.0, t1 = whisper_full_get_segment_t1(ctx, i) / 100.0;
+            snprintf(tmp, sizeof tmp, "%s{\"t0\":%.2f,\"t1\":%.2f", i ? "," : "", t0, t1);
             json_raw(&buf, &len, &cap, tmp);
-            json_str(&buf, &len, &cap, whisper_full_get_segment_text(ctx, i));
+            if (vp) {                                           // probabilidad de voz más alta dentro del segmento
+                int a = (int) ((t0 - 0.3) * 16000 / VAD_HOP), b = (int) ((t1 + 0.3) * 16000 / VAD_HOP); float m = 0;
+                for (int j = a < 0 ? 0 : a; j <= b && j < nvp; j++) if (vp[j] > m) m = vp[j];
+                snprintf(tmp, sizeof tmp, ",\"p\":%.2f", m); json_raw(&buf, &len, &cap, tmp);
+            }
+            json_raw(&buf, &len, &cap, ",\"text\":");
+            const char *st = whisper_full_get_segment_text(ctx, i);
+            size_t sl = strlen(st); char *txt = (char *) malloc(ncarry + sl + 1);
+            memcpy(txt, carry, ncarry); memcpy(txt + ncarry, st, sl); sl += ncarry; txt[sl] = 0; ncarry = 0;
+            if (i + 1 < ns) { ncarry = utf8_tail(txt, sl); memcpy(carry, txt + sl - ncarry, ncarry); txt[sl - ncarry] = 0; }
+            json_str(&buf, &len, &cap, txt);
+            free(txt);
             json_raw(&buf, &len, &cap, "}");
         }
         json_raw(&buf, &len, &cap, "]}");

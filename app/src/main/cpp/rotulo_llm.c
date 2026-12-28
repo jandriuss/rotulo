@@ -7,7 +7,9 @@
 #include <stdio.h>
 #include "llama.h"
 
-typedef struct { struct llama_model *model; struct llama_context *ctx; int n_ctx; } rl_t;
+// prev/n_prev: texto (en tokens) que ya está procesado en la memoria del modelo. Las instrucciones son iguales en cada
+// bloque de subtítulos, así que se reutilizan en vez de volver a leerlas.
+typedef struct { struct llama_model *model; struct llama_context *ctx; int n_ctx; llama_token *prev; int n_prev; } rl_t;
 
 static volatile bool g_llm_abort = false;
 static bool llm_abort_cb(void *ud) { (void) ud; return g_llm_abort; }
@@ -49,6 +51,7 @@ Java_co_rotulo_app_LlmNative_nFree(JNIEnv *env, jclass cls, jlong h) {
     (void) env; (void) cls;
     rl_t *r = (rl_t *) (intptr_t) h;
     if (!r) return;
+    free(r->prev);
     if (r->ctx) llama_free(r->ctx);
     if (r->model) llama_model_free(r->model);
     free(r);
@@ -81,7 +84,12 @@ Java_co_rotulo_app_LlmNative_nGenerate(JNIEnv *env, jclass cls, jlong h, jbyteAr
     toks = (llama_token *) malloc(sizeof(llama_token) * (size_t) n_prompt);
     llama_tokenize(vocab, prompt, plen, toks, n_prompt, true, true);
 
-    llama_memory_clear(llama_get_memory(r->ctx), true);
+    int n_keep = 0;
+    while (n_keep < r->n_prev && n_keep < n_prompt - 1 && r->prev[n_keep] == toks[n_keep]) n_keep++;
+    r->n_prev = 0;                                   // si algo falla a mitad de camino, la próxima vez se empieza de cero
+    if (n_keep < 16 || !llama_memory_seq_rm(llama_get_memory(r->ctx), 0, n_keep, -1)) {
+        llama_memory_clear(llama_get_memory(r->ctx), true); n_keep = 0;
+    }
     smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
     // Primero top-k (las penalizaciones sobre todo el vocabulario de Qwen, 152 mil palabras, serían lentas)
     llama_sampler_chain_add(smpl, llama_sampler_init_top_k(40));
@@ -94,11 +102,12 @@ Java_co_rotulo_app_LlmNative_nGenerate(JNIEnv *env, jclass cls, jlong h, jbyteAr
         llama_sampler_chain_add(smpl, llama_sampler_init_dist(1234));
     }
     batch = llama_batch_ext_init(r->ctx);
-    batch_set(batch, toks, n_prompt, 0);
-    int n_pos = 0, n_cur = n_prompt;
+    batch_set(batch, toks + n_keep, n_prompt - n_keep, n_keep);
+    int n_pos = n_keep, n_cur = n_prompt - n_keep;
     for (int i = 0; i < max_tokens; i++) {
         int rc = llama_process(r->ctx, LLAMA_PROCESS_TYPE_DECODE, batch);
         if (rc != 0) { snprintf(errbuf, sizeof errbuf, "decode %d%s", rc, g_llm_abort ? " (cancelado)" : ""); err = errbuf; goto done; }
+        if (i == 0) { free(r->prev); r->prev = toks; r->n_prev = n_prompt; toks = NULL; }
         n_pos += n_cur;
         llama_token t = llama_sampler_sample(smpl, r->ctx, -1);
         if (llama_vocab_is_eog(vocab, t)) break;

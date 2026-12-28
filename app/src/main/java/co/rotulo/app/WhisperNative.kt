@@ -28,11 +28,13 @@ object WhisperNative {
     @JvmStatic external fun nLangStr(id: Int): String
     @JvmStatic external fun nDetect(ctx: Long, pcm: ShortArray, threads: Int): FloatArray?
     @JvmStatic external fun nTranscribe(ctx: Long, pcm: ShortArray, lang: String, translate: Boolean,
-                                        prompt: String?, threads: Int, beam: Int): ByteArray
+                                        prompt: String?, threads: Int, beam: Int, vad: Boolean): ByteArray
+    @JvmStatic external fun nVadInit(path: String): Boolean
 
     // Modelos oficiales de whisper.cpp (cuantizados a 8 bits: casi la misma calidad, la mitad de tamaño)
     private const val HF = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/"
-    val MODELS = mapOf("base" to "ggml-base-q8_0.bin", "small" to "ggml-small-q8_0.bin")
+    val MODELS = mapOf("base" to "ggml-base-q8_0.bin", "small" to "ggml-small-q8_0.bin",
+        "turbo" to "ggml-large-v3-turbo-q8_0.bin")   // «Máxima»: transcribe mucho mejor (sobre todo con ruido), no traduce
 
     var libName = ""
     var loadError: String? = null
@@ -51,6 +53,9 @@ object WhisperNative {
     private val gen = AtomicInteger(0)   // al cancelar, las tareas en cola se descartan
     @Volatile private var ctx = 0L
     @Volatile private var ctxModel = ""
+    private var vadReady = false
+    /** En «Máxima» nada más trabaja al mismo tiempo que la voz: se usan todos los núcleos rápidos. */
+    private val useThreads: Int get() = if (ctxModel == "turbo") fastCores else threads
 
     /** Núcleos rápidos (en procesadores big.LITTLE usar los lentos empeora el tiempo). */
     val fastCores: Int by lazy {
@@ -108,9 +113,14 @@ object WhisperNative {
             ctx = nInit(f.absolutePath)
             if (ctx == 0L) { f.delete(); throw IOException("el modelo descargado no se pudo abrir (se borró; vuelve a intentar)") }
             ctxModel = name
-            c.pushJs("__wEvt", JSONObject().put("type", "log").put("msg", "voz nativa: modelo $name cargado en ${System.currentTimeMillis() - t} ms · $threads hilos · $libName").toString())
+            c.pushJs("__wEvt", JSONObject().put("type", "log").put("msg", "voz nativa: modelo $name cargado en ${System.currentTimeMillis() - t} ms · $useThreads hilos · $libName").toString())
         }
-        JSONObject().put("type", "ready").put("model", name)
+        if (name == "turbo" && !vadReady) vadReady = try {
+            val v = File(c.filesDir, "silero-vad.bin")
+            if (v.length() == 0L) c.assets.open("silero-vad.bin").use { i -> v.outputStream().use { o -> i.copyTo(o) } }
+            nVadInit(v.absolutePath)
+        } catch (_: Exception) { false }
+        JSONObject().put("type", "ready").put("model", name).put("vad", vadReady)
     }
 
     private fun download(c: MainActivity, name: String, dest: File, url: String = HF + (MODELS[name] ?: name)) {
@@ -160,7 +170,7 @@ object WhisperNative {
 
     fun detect(c: MainActivity, id: Int, b64: String) = run(c, id) {
         if (ctx == 0L) throw IllegalStateException("modelo no cargado")
-        val probs = nDetect(ctx, pcm(b64), threads) ?: throw IOException("no se pudo detectar el idioma")
+        val probs = nDetect(ctx, pcm(b64), useThreads) ?: throw IOException("no se pudo detectar el idioma")
         val top = probs.withIndex().sortedByDescending { it.value }.take(5)
         val arr = JSONArray(); top.forEach { arr.put(JSONArray().put(nLangStr(it.index)).put(it.value.toDouble())) }
         JSONObject().put("type", "detect").put("top", arr)
@@ -169,7 +179,7 @@ object WhisperNative {
     fun asr(c: MainActivity, id: Int, b64: String, lang: String, translate: Boolean, prompt: String?, beam: Int) = run(c, id) {
         if (ctx == 0L) throw IllegalStateException("modelo no cargado")
         val t = System.currentTimeMillis()
-        val raw = String(nTranscribe(ctx, pcm(b64), lang, translate, prompt, threads, beam), Charsets.UTF_8)
+        val raw = String(nTranscribe(ctx, pcm(b64), lang, translate, prompt, useThreads, beam, ctxModel == "turbo" && vadReady), Charsets.UTF_8)
         JSONObject().put("type", "asr").put("res", JSONObject(raw)).put("ms", System.currentTimeMillis() - t)
     }
 
@@ -203,6 +213,14 @@ object WhisperNative {
     fun llmCancel() { gen.incrementAndGet(); if (available) try { LlmNative.nCancel() } catch (_: Throwable) {} }
     fun llmRelease() { exec.execute { if (llm != 0L) { LlmNative.nFree(llm); llm = 0L } } }
     fun llmDelete(c: Context): Boolean { llmCancel(); llmRelease(); exec.execute { llmFile(c).delete() }; return true }
+
+    /** Borra un solo modelo de voz (y su descarga a medias). Devuelve los MB liberados. */
+    fun deleteModel(c: Context, name: String): Int {
+        val f = modelFile(c, name); val part = File(f.path + ".part")
+        val mb = ((f.length() + part.length()) / 1048576).toInt()
+        exec.execute { if (ctxModel == name && ctx != 0L) { nFree(ctx); ctx = 0L; ctxModel = "" }; f.delete(); part.delete() }
+        return mb
+    }
 
     fun deleteModels(c: Context): Int {
         cancel()

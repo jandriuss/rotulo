@@ -373,11 +373,11 @@ const store={
   load(){try{return localStorage.getItem(this.key())}catch(e){return null}},
   clear(){try{localStorage.removeItem(this.key())}catch(e){}}
 };
-function serialize(){return JSON.stringify({items:S.items,subs:S.subs,subStyle:S.subStyle,subOn:S.subOn},(k,v)=>k.startsWith('_')?undefined:v)}
+function serialize(){return JSON.stringify({items:S.items,subs:S.subs,subStyle:S.subStyle,subOn:S.subOn,lang:S.lang||undefined},(k,v)=>k.startsWith('_')?undefined:v)}
 function applySnap(str){
   const o=JSON.parse(str);
   if(Array.isArray(o)){S.items=o;return}
-  S.items=o.items||[]; S.subs=o.subs||[]; if(o.subStyle)S.subStyle=o.subStyle; S.subOn=o.subOn!==false;
+  S.items=o.items||[]; S.subs=o.subs||[]; if(o.subStyle)S.subStyle=o.subStyle; S.subOn=o.subOn!==false; if(o.lang)S.lang=o.lang;
 }
 
 /* ---------- Historial (deshacer / rehacer) ---------- */
@@ -640,6 +640,9 @@ function loadFile(f){
   if(S.gen.running){toast('Primero pausa los subtítulos que se están generando');glog('no se abrió: hay subtítulos generándose');return}
   if(S.imp.running){stopImprove();glog('se pausa la mejora para abrir otra película')}
   if(S.sync.running)S.sync.running=false;
+  if(S.cmp){if(S.cmp.running&&A())andr('lCancel');S.cmp.running=false;S.cmp=null}
+  S.lang=null;
+  {const q=lsGet('rotulo:q');if(['base','small','max'].includes(q))S.genOpts.q=q}   // la última precisión elegida vale también para la próxima película
   cancelConvert(true);
   if(S.url)URL.revokeObjectURL(S.url);
   andr('ffCleanup');
@@ -688,7 +691,7 @@ async function simpleAutoStart(){
   if(loadProgress()){generateSubs('resume');return}
   if(!S.subs.length){generateSubs('new');return}
   if(S.subs.some(c=>!c.sy)){await autoSync()}
-  if(impAuto()&&impUsable()&&S.subs.some(c=>c.orig&&!c.imp))improveSubs();
+  if(impWanted())improveSubs();
 }
 let sLastHTML='';
 function renderSimple(){
@@ -762,11 +765,11 @@ setTimeout(()=>{try{
 /* Memoria del celular mientras trabaja: si Android cierra la app, queda el rastro en el registro */
 function memLog(why){if(!A())return;try{const m=JSON.parse(andr('memInfo')||'{}');if(m.total)glog(`memoria${why?' ('+why+')':''}: libre ${m.libre} de ${m.total} MB${m.baja?' · ¡BAJA!':''} · Rótulo ${m.app} MB`)}catch(e){}}
 setInterval(()=>{if(S.gen.running||S.imp.running)memLog()},180000);
-/* «Máxima» ya no se usa en el celular: se borran sus archivos (~900 MB) */
+/* El «Máxima» anterior (dentro de la página) agotaba la memoria: se borran sus archivos (~900 MB) */
 setTimeout(async()=>{if(!A())return;let n=0;
   try{for(const k of await caches.keys()){const c=await caches.open(k);for(const r of await c.keys())if(/nllb-200/.test(r.url)){await c.delete(r);n++}}}catch(e){}
-  if(n)glog(`se borraron los archivos de «Máxima» (${n}); ya no se usa en el celular`)},4000);
-if(lsGet('rotulo:maxGuard')){lsDel('rotulo:maxGuard');lsSet('rotulo:noMax','1');setTimeout(()=>glog('la vez anterior la app se cerró con «Máxima» cargada → al continuar se usará «Precisa»'),1500)}
+  if(n)glog(`se borraron los archivos del «Máxima» anterior (${n})`)},4000);
+lsDel('rotulo:maxGuard');lsDel('rotulo:noMax');   // avisos del «Máxima» anterior (build-37 a 43)
 function lsGet(k){try{return localStorage.getItem(k)}catch(e){return null}}
 function lsSet(k,v){try{localStorage.setItem(k,v)}catch(e){}}
 function lsDel(k){try{localStorage.removeItem(k)}catch(e){}}
@@ -775,7 +778,12 @@ setTimeout(()=>{
   if(!A())return;
   let since=0;try{since=+localStorage.getItem('rotulo:exitSeen')||0}catch(e){}
   let list=[];try{list=JSON.parse(andr('exitInfo',String(since))||'[]')}catch(e){}
+  const busy=lsGet('rotulo:busy');if(!S.gen.running&&!S.imp.running)lsDel('rotulo:busy');
   if(!list.length)return;
+  if(busy&&list.some(x=>/memoria|motor nativo|nativo|la página/.test(x.msg))){
+    if(busy==='turbo'){lsSet('rotulo:noTurbo','1');glog('la vez anterior la app se cerró con el modelo de voz grande → se usará el de «Precisa» (para volver a probar el grande, elige «Máxima» otra vez)')}
+    else{S.noAuto=true;S.imp.err='La última vez el celular cerró la app mientras el modelo de lenguaje trabajaba. Cierra otras aplicaciones y toca el botón para continuar: lo ya hecho está guardado.';glog('la vez anterior la app se cerró con el modelo de lenguaje cargado → no se inicia solo');renderSubsTab()}
+  }
   list.sort((a,b)=>a.t-b.t);{const seen=new Set();list=list.filter(x=>{const k=x.t+x.msg;if(seen.has(k))return false;seen.add(k);return true})}
   list.forEach(x=>{x.msg=x.msg.replace(/ · \[REMOVE TASK\] remove task$/,'')});
   for(const x of list)glog(`[${new Date(x.t).toLocaleString('es-CO')}] ${x.msg}`);
@@ -1611,6 +1619,7 @@ class FFmpegSource{
 const TJS_VERSION='3.8.1';
 const TJS_CDN=`https://cdn.jsdelivr.net/npm/@huggingface/transformers@${TJS_VERSION}`;
 const ASR_MODELS={base:'onnx-community/whisper-base',small:'onnx-community/whisper-small',max:'onnx-community/whisper-small'};
+const TURBO='onnx-community/whisper-small?turbo';   // en la app: large-v3-turbo nativo; si el motor nativo falla, small en el navegador
 const MT_MODEL='Xenova/opus-mt-en-es';
 const NLLB_MODEL='Xenova/nllb-200-distilled-600M';   // traductor directo de ~200 idiomas (uso no comercial)
 const NLLB_CODES={en:'eng_Latn',ja:'jpn_Jpan',ko:'kor_Hang',zh:'zho_Hans',fr:'fra_Latn',de:'deu_Latn',it:'ita_Latn',pt:'por_Latn',ru:'rus_Cyrl',ar:'arb_Arab',hi:'hin_Deva',th:'tha_Thai',vi:'vie_Latn',id:'ind_Latn',tr:'tur_Latn',pl:'pol_Latn',nl:'nld_Latn',uk:'ukr_Cyrl',sv:'swe_Latn',he:'heb_Hebr',fa:'pes_Arab',ms:'zsm_Latn',tl:'tgl_Latn',el:'ell_Grek',cs:'ces_Latn',ro:'ron_Latn',hu:'hun_Latn',da:'dan_Latn',fi:'fin_Latn',no:'nob_Latn',ca:'cat_Latn',bn:'ben_Beng',ta:'tam_Taml',ur:'urd_Arab'};
@@ -1766,29 +1775,38 @@ function f32ToB64(a){
   return btoa(str);
 }
 async function wEnsure(model){
-  const name=/small/.test(model)?'small':'base';
+  let name=/turbo/.test(model)?(W.noTurbo?'small':'turbo'):/small/.test(model)?'small':'base';
   if(W.model===name)return;
   glog(`voz nativa: preparando el modelo ${name} (${W.info.threads} hilos de ${W.info.cores} núcleos)`);
-  await wCall('wPrepare',name); W.model=name;
+  try{await wCall('wPrepare',name)}
+  catch(e){
+    if(name!=='turbo'||/cancelado|detenido|descargar/.test(e.message))throw e;
+    glog('el modelo de voz grande no se pudo abrir ('+e.message+'): se sigue con el de «Precisa»');W.noTurbo=true;name='small';await wCall('wPrepare',name);
+  }
+  W.model=name; if(name==='turbo')lsSet('rotulo:busy','turbo');
 }
 async function nativeAi(msg){
   await wEnsure(msg.model);
   const b64=f32ToB64(msg.audio);
   if(msg.type==='detect'){const r=await wCall('wDetect',b64);return {lang:r.top[0][0],top:r.top}}
-  const r=await wCall('wAsr',b64,msg.language||'',msg.task==='translate',W.prompt.slice(-200),1);
+  const cjk=/^(ja|zh|ko|th)$/.test(msg.language||'');
+  const r=await wCall('wAsr',b64,msg.language||'',msg.task==='translate',W.prompt.slice(cjk?-80:-200),1);
   const res=r.res||{};
   if(!res.ok)throw new Error('voz nativa: '+(res.error||'falló'));
-  const chunks=(res.segs||[]).map(x=>({timestamp:[x.t0,x.t1],text:x.text}));
+  // p = qué tan seguro está el detector de voz de que ahí habla alguien: el texto «escuchado» donde no hay voz es inventado
+  const all=res.segs||[], good=all.filter(x=>x.p==null||x.p>=0.15);
+  if(good.length<all.length)glog('se descartó texto donde no hay voz: '+all.filter(x=>!good.includes(x)).map(x=>x.text).join(' / ').slice(0,120));
+  const chunks=good.map(x=>({timestamp:[x.t0,x.t1],text:x.text}));
   const text=chunks.map(c=>c.text).join(' ').trim();
   W.prompt=text?text.slice(-200):'';   // contexto para la siguiente parte: frases más coherentes
   if(W.timed<3){W.timed++;glog(`voz nativa: ${(r.ms/1000).toFixed(1)} s para ${(msg.audio.length/SR).toFixed(0)} s de audio`)}
-  return {chunks,text};
+  return {chunks,text,ms:r.ms||0,skip:!!res.skip};
 }
 async function aiCall(msg,transfer){
   if((msg.type==='asr'||msg.type==='detect')&&wUsable()){
     try{return await nativeAi(msg)}
     catch(e){
-      if(/cancelado|detenido/.test(e.message))throw e;
+      if(/cancelado|detenido|no se pudo descargar/.test(e.message))throw e;
       glog('voz nativa falló ('+e.message+'); se usa el motor del navegador');W.off=true;W.model=null;
     }
   }
@@ -1920,9 +1938,9 @@ function splitWindows(a){
   return w;
 }
 class Windower{
-  constructor(src,startSec){this.src=src;this.t=startSec;this.carry=new Float32Array(0);this.eof=false}
+  constructor(src,startSec,minSec=14){this.src=src;this.minL=minSec*SR;this.t=startSec;this.carry=new Float32Array(0);this.eof=false}
   async next(){
-    const maxL=29*SR,minL=14*SR;
+    const maxL=29*SR,minL=this.minL;
     while(!this.eof&&this.carry.length<maxL){
       const chunk=await this.src.read(Math.max(maxL-this.carry.length,SR*5));
       if(!chunk.length){this.eof=true;break}
@@ -1937,21 +1955,26 @@ class Windower{
 }
 
 /* --- Limpieza y armado de subtítulos --- */
+const CJK=/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;     // japonés, chino, coreano (el modelo a veces contesta con palabras en chino)
 const JUNK=/^[\s\-–—.,!?¿¡…♪♫*]*$|^\s*[\[(][^\])]*[\])]\s*$/;
 function cleanText(t){return String(t||'').replace(/\s+/g,' ').replace(/^\s*[-–—]\s*/,'').trim()}
 /* Frases que la IA de voz «inventa» en silencios o ruido (créditos de YouTube, despedidas), no diálogo real */
 const HALLU=/^(thank you (so much |very much )?for watching|thanks for watching|please (like and )?subscribe|subscribe to|subtitles? (by|made by|created by)|.*amara\.org|.*\bwww\.|see you (in the )?next (time|video)|gracias por ver|suscr[ií]bete|subt[ií]tulos (realizados )?por)\b/i;
+const HALLU2=/ご(視聴|清聴|覧)(いただき)?ありがとう|チャンネル登録|高評価|次の動画で|字幕[:：]|시청해\s?주셔서|구독과|좋아요와|MBC 뉴스|感谢(观看|收看)|谢谢(观看|收看)|字幕由|请不吝点赞|請不吝點贊|訂閱|订阅|Продолжение следует|Субтитры|Untertitel|Sous-titr|Sottotitoli|Legendas? (por|de|pela)/i;
 /* «I'm sorry. I'm sorry. I'm sorry.» → «I'm sorry.»: la IA a veces repite en bucle */
 function dedupeLoops(t){
   let x=t.replace(/(\b.{2,60}?[.!?,]?)(?:\s+\1){2,}/gi,'$1');
+  if(CJK.test(x))x=x.replace(/(.{1,20}?)\1{3,}/gu,'$1$1');       // «あああああああ», «いいいいいい…»: sin espacios entre palabras
   const w=x.split(' '); if(w.length>=8){const u=new Set(w.map(z=>z.toLowerCase().replace(/[^\p{L}\p{N}]/gu,'')));if(u.size<=2)x=w.slice(0,3).join(' ')}
   return x;
 }
 /* Une los pedazos de una misma frase en un solo subtítulo antes de traducir, para que la traducción tenga sentido completo */
-function groupSentences(list){
+function groupSentences(list,tight){
+  // tight: idiomas sin espacios (japonés, chino…). Casi no traen puntuación: si se unen por falta de punto, se mezclan personas
+  const gap=tight?0.35:1.5, maxT=tight?8:12, maxC=tight?45:200;
   const out=[];let cur=null;
   for(const c of list){
-    if(cur&&!/[.!?…。！？]["'»”」』)]?$/.test(cur.text)&&c.start-cur.end<1.5&&(c.end-cur.start)<12&&(cur.text.length+c.text.length)<200){
+    if(cur&&!/[.!?…。！？]["'»”」』)]?$/.test(cur.text)&&c.start-cur.end<gap&&(c.end-cur.start)<maxT&&(cur.text.length+c.text.length)<maxC){
       cur.text+=' '+c.text;cur.end=c.end;continue}
     if(cur)out.push(cur); cur=Object.assign({},c);
   }
@@ -1961,7 +1984,7 @@ function chunksToCues(r,off,dur){
   const out=[];
   const chunks=(r.chunks&&r.chunks.length)?r.chunks:(r.text?[{text:r.text,timestamp:[0,null]}]:[]);
   for(const c of chunks){
-    const text=dedupeLoops(cleanText(c.text)); if(!text||JUNK.test(text)||HALLU.test(text))continue;
+    const text=dedupeLoops(cleanText(c.text)); if(!text||JUNK.test(text)||HALLU.test(text)||HALLU2.test(text))continue;
     let [a,b]=c.timestamp||[0,null];
     a=clamp(+a||0,0,dur);
     // sin hora final: se estima por velocidad de lectura para no quedarse en pantalla durante silencios
@@ -2018,14 +2041,15 @@ async function openAudio(startSec){
 /* --- Comparar «Precisa» y «Máxima» con 2 minutos de la película --- */
 S.cmp=null;
 function renderCmp(){
-  const c=S.cmp;
+  const c=S.cmp, app=!!A(), hm=m=>m>=60?`${Math.floor(m/60)} h ${Math.round(m%60)} min`:`${Math.max(1,Math.round(m))} min`;
   let h=`<details class="sect" style="margin-top:12px" ${c?'open':''}><summary style="cursor:pointer"><b>¿Vale la pena «Máxima»? Compárala con «Precisa»</b></summary>
-    <p class="note">Traduce unos 2 minutos con voz de la mitad de este video de las dos formas y las muestra lado a lado, para que decidas con tu propia película. La primera vez descarga los modelos (más de 1 GB en total, mejor con wifi).</p>`;
+    <p class="note">${app?'Toma más o menos un minuto con voz de la mitad de esta película, lo traduce de las dos formas y te las muestra lado a lado, junto con lo que tardaría la película completa en tu celular. Tarda unos minutos y no toca los subtítulos que ya tienes. La primera vez descarga los modelos que falten (mejor con wifi).':'Traduce unos 2 minutos con voz de la mitad de este video de las dos formas y las muestra lado a lado, para que decidas con tu propia película. La primera vez descarga los modelos (más de 1 GB en total, mejor con wifi).'}</p>`;
   if(!c||(!c.running&&!c.rows))h+=`<button class="btn" data-sa="cmp">Comparar</button>`;
-  if(c&&c.running)h+=`<div class="stage" id="cmpMsg">${esc(c.msg||'')}</div><div class="dl" id="genDl"></div><button class="btn sm" data-sa="cmpstop">Detener</button>`;
+  if(c&&c.running)h+=`<div class="gen-run"><div class="stage" id="cmpMsg">${esc(c.msg||'')}</div><div class="dl" id="genDl"></div><button class="btn sm" data-sa="cmpstop" style="margin-top:8px">Detener</button></div>`;
   if(c&&c.err)h+=`<div class="err">${esc(c.err)}</div>`;
   if(c&&c.rows&&c.rows.length){
     h+=`<p class="note">Idioma: ${esc(langName(c.lang))}. Lee las dos columnas y fíjate cuál se entiende mejor como conversación.</p>`;
+    if(c.est)h+=`<div class="ok">Para esta película completa: «Precisa» con mejora, unas ${hm(c.est.a)}; «Máxima», unas ${hm(c.est.b)} (cálculo con lo que tardó esta prueba).</div>`;
     for(const r of c.rows)h+=`<div style="border-top:1px solid var(--line);padding:8px 0"><div class="note" style="margin:0 0 4px">${fmt(r.t).replace(/\.\d$/,'')}${r.orig?' · original: '+esc(r.orig):''}</div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><div><b>Precisa</b><br>${esc(r.a||'—')}</div><div><b>Máxima</b><br>${esc(r.b||'—')}</div></div></div>`;
     if(!c.running)h+=`<div class="row" style="margin-top:8px"><button class="btn sm" data-sa="cmp">Comparar otra vez</button><button class="btn sm danger" data-sa="cmpdel">No me convence: borrar «Máxima» (libera ~1 GB)</button></div>`;
@@ -2033,7 +2057,82 @@ function renderCmp(){
   return h+`</details>`;
 }
 function cmpMsg(m){if(S.cmp)S.cmp.msg=m;const el=$('#cmpMsg');if(el)el.textContent=m;else renderSubsTab()}
+/* En la app: «Precisa» (inglés → español + mejora) contra «Máxima» (idioma original → español), con los mismos trozos de película */
+async function compareNative(){
+  if(!S.file||S.gen.running||S.imp.running||(S.cmp&&S.cmp.running))return;
+  if(S.sync.running){toast('Espera a que termine la sincronía');return}
+  S.cmp={running:true,msg:'Preparando…',rows:[]};renderSubsTab();
+  glog('===== comparación «Precisa» vs «Máxima» ====='); andr('workStart','Comparando «Precisa» y «Máxima»');
+  const me=S.cmp, film=store.key(), stop=()=>{if(S.cmp!==me||!me.running||store.key()!==film)throw new Error('detenido')};
+  W.off=false;W.info=null;W.model=null;W.prompt='';W.noTurbo=false;S.impStop=false;
+  let src=null;
+  try{
+    src=(await openAudio(0)).src;
+    let lang=S.genOpts.src!=='auto'?S.genOpts.src:S.lang||null;
+    if(!lang){
+      cmpMsg('Detectando el idioma…');const sum={};let n=0;
+      for(const f of [0.3,0.5,0.7,0.2,0.4,0.6]){
+        stop();if(n>=2)break;
+        await src.seek(S.dur*f);const a=await src.read(25*SR);if(!a.length||rms(a)<0.01)continue;
+        const r=await aiCall({type:'detect',model:ASR_MODELS.small,audio:a});if(r.top){n++;r.top.forEach(([k,v])=>sum[k]=(sum[k]||0)+v)}
+      }
+      const t=topLangs(sum,n);if(!t[0])throw new Error('No se encontró voz para detectar el idioma.');lang=t[0][0];glog('comparación: idioma '+fmtTop(t));
+    }
+    me.lang=lang;if(lang==='es')throw new Error('El video está en español: no hay nada que traducir para comparar.');
+    // «Precisa»: se buscan 3 trozos donde de verdad haya diálogo
+    const parts=[];let tA=0,nA=0,tMt=0;
+    for(const f of [0.4,0.5,0.3,0.6,0.2,0.7,0.1,0.8]){
+      if(parts.length>=3)break;
+      const win=new Windower(src,await src.seek(S.dur*f),20);
+      for(let k=0;k<2&&parts.length<3;k++){
+        stop();cmpMsg(`«Precisa»: buscando y traduciendo diálogo (${parts.length} de 3)…`);
+        const w=await win.next();if(!w)break;if(rms(w.audio)<0.005)continue;
+        W.prompt='';const ra=await aiCall({type:'asr',model:ASR_MODELS.small,task:lang==='en'?'transcribe':'translate',language:lang,audio:w.audio});tA+=ra.ms||0;nA++;
+        const cues=groupSentences(chunksToCues(ra,w.start,w.audio.length/SR));
+        if(cues.reduce((n,c)=>n+c.text.length,0)<40)continue;          // casi sin diálogo: no sirve para comparar
+        const t1=performance.now(),r2=await translateSafe({type:'mt',texts:cues.map(c=>c.text)});tMt+=performance.now()-t1;
+        cues.forEach((c,j)=>{c.orig=c.text;c.text=cleanText(r2.texts[j])||c.text});
+        parts.push({w,a:cues});me.rows.push({t:w.start,a:cues.map(c=>c.text).join(' '),b:'',orig:''});renderSubsTab();
+      }
+    }
+    if(!parts.length)throw new Error('No se encontró diálogo para comparar.');
+    restartJsWorker('detenido');
+    // «Máxima», paso 1: modelo de voz grande, en el idioma original
+    let tB=0;
+    for(const [i,p] of parts.entries()){
+      stop();cmpMsg(`«Máxima»: escuchando con el modelo grande, parte ${i+1} de ${parts.length}…`);
+      W.prompt='';const rb=await aiCall({type:'asr',model:TURBO,task:'transcribe',language:lang,audio:p.w.audio});tB+=rb.ms||0;
+      p.b=groupSentences(chunksToCues(rb,p.w.start,p.w.audio.length/SR),/^(ja|zh|th)$/.test(lang));p.b.forEach(c=>{c.orig=c.text;c.nt=1});
+      me.rows[i].orig=p.b.map(c=>c.text).join(' ');renderSubsTab();
+    }
+    // Modelo de lenguaje: mejora la primera y traduce la segunda
+    stop();cmpMsg('Cargando el modelo de lenguaje…');W.model=null;await wCall('lPrepare');
+    let msA=0,lA=0,msB=0,lB=0;
+    for(const [i,p] of parts.entries()){
+      cmpMsg(`Traduciendo con sentido, parte ${i+1} de ${parts.length}…`);
+      for(let k=0;k<p.a.length;k+=IMP_BLOCK){
+        stop();const b=p.a.slice(k,k+IMP_BLOCK);
+        const r=await wCall('lGenerate',impPrompt(lang,p.a.slice(Math.max(0,k-IMP_CTX_BEFORE),k),b,p.a.slice(k+b.length,k+b.length+IMP_CTX_AFTER)),Math.min(1200,60+b.length*80));
+        msA+=r.ms||0;lA+=b.length;impParse(r.text,b.length).forEach((t,j)=>{if(t&&t.length<=b[j].text.length*3+60)b[j].text=t});
+      }
+      me.rows[i].a=p.a.map(c=>c.text).join(' ');renderSubsTab();
+      for(let k=0;k<p.b.length;k+=IMP_BLOCK){stop();const r=await ntBlock(lang,p.b,k,IMP_BLOCK);msB+=r.ms;lB+=r.n}
+      me.rows[i].b=p.b.map(c=>c.text).join(' ');renderSubsTab();
+      glog(`comparación ${fmt(p.w.start)}\n  Original: ${me.rows[i].orig}\n  Precisa: ${me.rows[i].a}\n  Máxima: ${me.rows[i].b}`);
+    }
+    // Cálculo para la película completa: partes de ~21 s y ~25 s; frases según la densidad de los subtítulos que ya haya (o 7 por minuto)
+    const done=S.subs.length?Math.max(60,S.subs[S.subs.length-1].end):0, lines=done?S.dur*S.subs.filter(c=>c.orig).length/done:S.dur/60*7;
+    if(lA&&lB)me.est={a:(S.dur/21*(tA/nA)+lines*msA/lA)/60000,b:(S.dur/25*(tB/parts.length)+lines*msB/lB)/60000};
+    glog(`comparación: voz ${(tA/nA/1000).toFixed(1)} s por parte en «Precisa» y ${(tB/parts.length/1000).toFixed(1)} s en «Máxima» · modelo de lenguaje ${(msA/Math.max(1,lA)/1000).toFixed(1)} y ${(msB/Math.max(1,lB)/1000).toFixed(1)} s por frase`);
+    me.running=false;
+  }catch(e){
+    const st=/detenido|cancelado/.test(e.message);me.running=false;if(!st)me.err=String(friendlyErr(e)||e.message).replace('No se pudieron generar los subtítulos. Detalle: ','');
+    glog('comparación '+(st?'detenida':'falló: '+e.message));
+  }finally{andr('lRelease');W.model=null;try{src&&src.close()}catch(_){}andr('workEnd','Comparación terminada',!me.err)}
+  renderSubsTab();
+}
 async function compareQuality(){
+  if(A())return compareNative();
   if(!S.file||S.gen.running||(S.cmp&&S.cmp.running))return;
   S.cmp={running:true,msg:'Preparando…',rows:[]};renderSubsTab();
   glog('===== comparación «Precisa» vs «Máxima» =====');
@@ -2094,6 +2193,7 @@ async function compareQuality(){
   renderSubsTab();
 }
 async function deleteMaxModel(){
+  if(A()){const mb=andr('wDeleteModel','turbo')||0;W.model=null;if(S.genOpts.q==='max')S.genOpts.q='small';S.cmp=null;toast(mb?`Se borró el modelo de voz grande (${mb} MB)`:'No había archivos de «Máxima» guardados');renderSubsTab();return}
   let n=0;
   try{for(const k of await caches.keys()){const c=await caches.open(k);for(const r of await c.keys())if(/nllb-200/.test(r.url)){await c.delete(r);n++}}}catch(e){}
   killWorker(true);
@@ -2140,7 +2240,7 @@ S.sync={running:false};
 function renderSync(){
   const st=S.sync, pend=S.subs.filter(c=>!c.sy).length;
   let h=`<div class="sect"><h4>Sincronía</h4>`;
-  if(st.running)h+=`<div class="stage" id="syncMsg">${esc(st.msg||'Sincronizando…')}</div>`;
+  if(st.running)h+=`<div class="gen-run"><div class="stage" id="syncMsg">${esc(st.msg||'Sincronizando…')}</div></div>`;
   else if(!pend)h+=`<p class="note">✓ Ajustada automáticamente: cada subtítulo empieza y termina donde habla la voz.</p>`;
   else h+=`<p class="note">${pend} subtítulo(s) sin ajustar.</p><button class="btn sm primary" data-sa="sync">Sincronizar automáticamente</button>`;
   h+=`<details style="margin-top:6px"><summary class="note" style="cursor:pointer;margin:0">Ajuste manual (si aun así salen corridos)</summary><div class="row" style="margin-top:6px"><button class="btn sm" data-shift="-0.5">−0,5 s</button><button class="btn sm" data-shift="-0.1">−0,1 s</button><button class="btn sm" data-shift="0.1">+0,1 s</button><button class="btn sm" data-shift="0.5">+0,5 s</button></div></details></div>`;
@@ -2174,21 +2274,31 @@ S.imp={running:false};
 const IMP_BLOCK=10, IMP_CTX_BEFORE=4, IMP_CTX_AFTER=3;
 function impUsable(){if(!A())return false;const i=wInfo();return !!(i&&i.available)}
 function impAuto(){try{return localStorage.getItem('rotulo:impauto')!=='0'}catch(e){return true}}
+function impWanted(){return !S.noAuto&&impUsable()&&S.subs.some(c=>c.orig&&!c.imp&&(c.nt||impAuto()))}   // lo que falta traducir siempre se traduce
+const ntLeft=()=>S.subs.filter(c=>c.nt).length;
 function impCounts(){const all=S.subs.filter(c=>c.orig);return {total:all.length,done:all.filter(c=>c.imp).length}}
 function renderImp(){
   if(!impUsable()||!S.subs.some(c=>c.orig))return '';
-  const st=S.imp, k=impCounts();
-  let h=`<div class="sect"><h4>Mejorar la traducción (darle sentido)</h4>
+  const st=S.imp, k=impCounts(), left=ntLeft(), direct=S.subs.some(c=>c.nt||c.dt), failed=S.subs.filter(c=>c.nt&&c.imp).length;
+  let h=direct?`<div class="sect"><h4>Paso 2 de 2 · Traducir al español</h4>
+    <p class="note">El modelo de lenguaje lee lo que se dijo en el idioma original, con las frases de antes y de después, y lo traduce directo al español por el sentido. Todo en tu celular, sin internet ni filtros. La primera vez descarga unos 2 GB (mejor con wifi).</p>`
+  :`<div class="sect"><h4>Mejorar la traducción (darle sentido)</h4>
     <p class="note">Un modelo de lenguaje en tu celular relee los subtítulos ya hechos, junto con las frases de antes y de después, y reescribe cada línea en español natural. No usa internet ni filtros. La primera vez descarga unos 2 GB (mejor con wifi). Tarda bastante: puedes ver la película con los subtítulos actuales mientras tanto.</p>`;
-  if(st.running)h+=`<div class="stage" id="impMsg">${esc(st.msg||'')}</div><div class="bar"><i id="impBar" style="width:${k.total?Math.round(k.done/k.total*100):0}%"></i></div><div class="dl" id="genDl"></div><button class="btn sm" data-sa="impstop">Pausar</button>`;
+  if(st.running)h+=`<div class="gen-run"><div class="stage" id="impMsg">${esc(st.msg||'')}</div><div class="bar"><div id="impBar" style="width:${k.total?Math.round(k.done/k.total*100):0}%"></div></div><div class="dl" id="genDl"></div><button class="btn sm" data-sa="impstop" style="margin-top:8px">Pausar</button></div>`;
   else{
     if(st.err)h+=`<div class="err">${esc(st.err)}</div>`;
-    h+=`<p class="note">${k.done?`Mejoradas ${k.done} de ${k.total} líneas.`:`${k.total} líneas por mejorar.`}</p>`;
-    if(k.done<k.total)h+=`<button class="btn primary" data-sa="imp">${k.done?'Continuar mejora':'Mejorar traducción'}</button> `;
-    if(k.done)h+=`<button class="btn sm" data-sa="impundo">Volver a la traducción anterior</button>`;
+    if(direct){
+      h+=k.done<k.total?`<div class="warn">Faltan ${k.total-k.done} de ${k.total} frases por traducir: todavía están en el idioma original.</div>`:`<p class="note">✓ ${k.total-failed} frases traducidas directo del idioma original.${failed?` ${failed} no se pudieron traducir y quedaron en el idioma original.`:''}</p>`;
+      if(k.done<k.total)h+=`<button class="btn primary" data-sa="imp" style="margin-top:8px">${k.done?'Continuar traducción':'Traducir al español'}</button> `;
+      else if(failed)h+=`<button class="btn sm" data-sa="ntretry">Reintentar las que faltan (${failed})</button> `;
+    }else{
+      h+=`<p class="note">${k.done?`Mejoradas ${k.done} de ${k.total} líneas.`:`${k.total} líneas por mejorar.`}</p>`;
+      if(k.done<k.total)h+=`<button class="btn primary" data-sa="imp">${k.done?'Continuar mejora':'Mejorar traducción'}</button> `;
+      if(S.subs.some(c=>c.mt!=null))h+=`<button class="btn sm" data-sa="impundo">Volver a la traducción anterior</button>`;
+    }
   }
-  h+=`<label class="switch" style="margin-top:8px"><span>Mejorar automáticamente al terminar los subtítulos</span><input type="checkbox" data-sa="impauto" ${impAuto()?'checked':''}></label></div>`;
-  return h;
+  if(!direct)h+=`<label class="switch" style="margin-top:8px"><span>Mejorar automáticamente al terminar los subtítulos</span><input type="checkbox" data-sa="impauto" ${impAuto()?'checked':''}></label>`;
+  return h+'</div>';
 }
 function impMsg(m){S.imp.msg=m;const el=$('#impMsg');if(el)el.textContent=m;const k=impCounts(),b=$('#impBar');if(b&&k.total)b.style.width=Math.round(k.done/k.total*100)+'%'}
 function impPrompt(lang,before,block,after){
@@ -2212,6 +2322,50 @@ function impParse(txt,n){
   }
   return out;
 }
+/* «Máxima»: del idioma original directo al español. Las instrucciones no cambian entre bloques (el motor las reutiliza). */
+function ntPrompt(lang,before,block,after){
+  const L=(lang&&lang!=='auto'?langName(lang).toLowerCase():'')||'idioma original';
+  const sys=`Eres un traductor profesional de subtítulos de cine. Traduces del ${L} al español latinoamericano. El texto lo escribió un programa que escucha la película: puede traer palabras mal oídas o frases cortadas; usa las líneas de antes y de después para entender qué se quiso decir. Traduce el sentido, no palabra por palabra: escribe lo que diría de verdad esa persona en esa escena, con frases cortas y naturales. Si no se dice quién hace la acción, dedúcelo de la conversación. Mantén el trato (tú o usted) y el tono de la escena. No resumas, no censures ni suavices, no agregues explicaciones ni notas, y no dejes palabras sin traducir. Responde solo con las líneas numeradas, una por cada línea, en el formato «N. traducción».`;
+  let u='';
+  if(before.length)u+='Conversación anterior (ya traducida, solo como contexto):\n'+before.map(c=>`- ${c.orig} → ${c.text}`).join('\n')+'\n\n';
+  u+='Líneas para traducir:\n'+block.map((c,i)=>`${i+1}. ${c.orig}`).join('\n')+'\n\n';
+  if(after.length)u+='Lo que dicen después (solo como contexto, no lo traduzcas):\n'+after.map(c=>'- '+c.orig).join('\n')+'\n\n';
+  u+=block.length>1?`Escribe en español las líneas 1 a ${block.length}.`:'Escribe en español la línea 1.';
+  return `<|im_start|>system\n${sys}<|im_end|>\n<|im_start|>user\n${u}<|im_end|>\n<|im_start|>assistant\n`;
+}
+const plain=t=>String(t).toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
+/* ¿Sirve como traducción? No si sigue en otro alfabeto, si copió la frase original o si se alargó sin razón */
+function ntOk(t,c){
+  if(!t)return false;
+  const l=t.match(/\p{L}/gu)||[], other=l.filter(ch=>!/\p{Script=Latin}/u.test(ch)).length;
+  if(other>l.length*0.1)return false;
+  if(plain(t)===plain(c.orig)&&plain(t).length>12)return false;
+  if(/^(lo siento|no puedo|i can'?t|i'?m sorry)\b.*(traducir|ayudar|assist|translate|contenido)/i.test(t))return false;
+  return t.length<=Math.max(140,c.orig.length*(CJK.test(c.orig)?6:3));
+}
+/* Traduce un bloque. Si faltan líneas se vuelven a pedir en grupos de 4 y luego una por una, para no perder ninguna */
+async function ntBlock(lang,list,i,n){
+  let ms=0,asks=0; const ctx=(a,b)=>[list.slice(Math.max(0,a-IMP_CTX_BEFORE-1),a).filter(c=>!c.nt),list.slice(b+1,b+1+IMP_CTX_AFTER)];
+  const ask=async idx=>{
+    if(S.impStop)throw new Error('cancelado');
+    const b=idx.map(j=>list[j]),[bf,af]=ctx(idx[0],idx[idx.length-1]);
+    const r=await wCall('lGenerate',ntPrompt(lang,bf,b,af),Math.min(1200,60+b.length*70)); ms+=r.ms||0; asks++;
+    const p=impParse(r.text,b.length);
+    if(b.length===1&&!p[0])p[0]=cleanText(String(r.text).split('\n').find(x=>x.trim())||'').replace(/^["«“]|["»”]$/g,'');
+    b.forEach((c,k)=>{const t=p[k]&&dedupeLoops(p[k]);if(ntOk(t,c)){c.text=t;delete c.nt;c.dt=1;c.imp=true}});
+  };
+  const all=[];for(let j=i;j<Math.min(list.length,i+n);j++)if(list[j].nt)all.push(j);
+  await ask(all);
+  let miss=all.filter(j=>list[j].nt);
+  if(miss.length&&all.length>1){
+    for(let k=0;k<miss.length;k+=4)await ask(miss.slice(k,k+4));
+    miss=miss.filter(j=>list[j].nt);
+    if(miss.length&&all.length>4)for(const j of miss)await ask([j]);
+    miss=miss.filter(j=>list[j].nt);
+  }
+  miss.forEach(j=>list[j].imp=true);          // queda en el idioma original; se puede reintentar al final
+  return {ms,asks,miss:miss.length,n:all.length};
+}
 function stopImprove(){S.impStop=true;andr('lCancel');W.pending.forEach(p=>p.rej(new Error('cancelado')));W.pending.clear()}
 /* Una frase larga se muestra en 2 o 3 subtítulos seguidos, pero para corregirla se necesita ENTERA: si se corrige solo el
    primero, el modelo escribe ahí toda la frase y los siguientes la repiten. Se unen antes de corregir y se vuelven a partir. */
@@ -2226,8 +2380,8 @@ function impJoin(list){
 }
 function impSplit(list){
   return list.flatMap(c=>{
-    if(!c.orig||c.text.length<=84)return [c];
-    return splitLong([c]).map((x,i)=>i===0?Object.assign({},c,{start:+x.start.toFixed(2),end:+x.end.toFixed(2),text:x.text}):{id:uid(),start:+x.start.toFixed(2),end:+x.end.toFixed(2),text:x.text,ct:1,sy:1,imp:c.imp});
+    if(!c.orig||c.nt||c.text.length<=84)return [c];
+    return splitLong([c]).map((x,i)=>i===0?Object.assign({},c,{start:+x.start.toFixed(2),end:+x.end.toFixed(2),text:x.text}):{id:uid(),start:+x.start.toFixed(2),end:+x.end.toFixed(2),text:x.text,ct:1,sy:1,imp:c.imp,dt:c.dt});
   });
 }
 /* Volver a la traducción anterior: la frase entera recupera su texto y se parte de nuevo */
@@ -2235,24 +2389,27 @@ function impUndo(list){
   const out=[];
   for(const c0 of list){
     const c=Object.assign({},c0),p=out[out.length-1];
+    if(c.dt||c.nt){out.push(c);continue}
     if(c.ct&&c.imp&&p&&p._u&&!c.orig){p.end=c.end;continue}
     if(c.mt!=null){c.text=c.mt;delete c.mt;c._u=1}
     delete c.imp;out.push(c);
   }
   return impSplit(out).map(c=>{delete c._u;return c});
 }
-const CJK=/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;     // el modelo a veces contesta con palabras en chino
 async function improveSubs(){
+  S.noAuto=false;
   if(S.imp.running||S.gen.running||!S.subs.length)return;
-  const lang=(S.gen.done&&S.gen.done.lang)||(loadProgress()||{}).lang||S.genOpts.src;
+  const lang=S.lang||(S.gen.done&&S.gen.done.lang)||(loadProgress()||{}).lang||(S.genOpts.src!=='auto'?S.genOpts.src:'');
+  const direct=S.subs.some(c=>c.nt&&!c.imp);
   if(S.sync.running)return;
+  if(S.cmp&&S.cmp.running){toast('Espera a que termine la comparación (o detenla)');return}
   const film=store.key();
   S.subs=impJoin(S.subs);
   S.imp={running:true,msg:'Preparando el modelo de lenguaje…',t0:performance.now(),n0:impCounts().done};S.impStop=false;renderSubsTab();
   // Memoria: el traductor de la página y el modelo de voz no se usan aquí
   restartJsWorker('cancelado');W.model=null;
-  andr('workStart','Mejorando la traducción de '+S.name);
-  glog('===== mejora de la traducción (modelo de lenguaje) =====');setTimeout(()=>{if(S.imp.running)memLog('con el modelo de lenguaje')},40000);
+  andr('workStart',(direct?'Traduciendo ':'Mejorando la traducción de ')+S.name);lsSet('rotulo:busy','llm');
+  glog(direct?`===== traducción directa ${langName(lang)} → español (modelo de lenguaje) =====`:'===== mejora de la traducción (modelo de lenguaje) =====');setTimeout(()=>{if(S.imp.running)memLog('con el modelo de lenguaje')},40000);
   try{
     await wCall('lPrepare');
     const list=S.subs.filter(c=>c.orig);
@@ -2262,7 +2419,15 @@ async function improveSubs(){
       const block=list.slice(i,i+IMP_BLOCK), before=list.slice(Math.max(0,i-IMP_CTX_BEFORE),i), after=list.slice(i+block.length,i+block.length+IMP_CTX_AFTER);
       const k=impCounts(), el=(performance.now()-S.imp.t0)/1000, doneNow=k.done-S.imp.n0;
       const eta=doneNow>0?Math.round(el/doneNow*(k.total-k.done)/60):null;
-      impMsg(`Mejorando líneas ${i+1}–${i+block.length} de ${list.length}${eta!=null?` · faltan unos ${eta>=60?Math.floor(eta/60)+' h '+(eta%60)+' min':eta+' min'}`:''}…`);
+      impMsg(`${list[i].nt?'Paso 2 de 2 · Traduciendo':'Mejorando'} líneas ${i+1}–${i+block.length} de ${list.length}${eta!=null?` · faltan unos ${eta>=60?Math.floor(eta/60)+' h '+(eta%60)+' min':Math.max(1,eta)+' min'}`:''}…`);
+      if(list[i].nt){
+        const r=await ntBlock(lang,list,i,IMP_BLOCK);
+        if(store.key()!==film)throw new Error('cancelado');
+        if(i<30||(i/IMP_BLOCK|0)%10===0||r.miss)glog(`traducción: líneas ${i+1}–${i+r.n} en ${(r.ms/1000).toFixed(1)} s${r.asks>1?` (${r.asks} intentos)`:''}${r.miss?` · ${r.miss} sin traducir`:''}`);
+        store.save(); andr('workUpdate',`Traduciendo · ${impCounts().done} de ${list.length}`,Math.round(impCounts().done/list.length*100));
+        if(S.subOn)draw();
+        i=list.findIndex(c=>!c.imp); continue;
+      }
       let fixed=null, ms=0;
       for(const size of [block.length,Math.ceil(block.length/2)]){   // si la respuesta no trae todas las líneas, se reintenta con la mitad
         const b=block.slice(0,size);
@@ -2286,15 +2451,16 @@ async function improveSubs(){
     }
     S.subs=impSplit(S.subs);fixOverlaps(S.subs);
     S.imp={running:false};commit();refreshAll();
-    glog('mejora terminada');toast('Traducción mejorada');andr('workEnd','Traducción mejorada',true);
+    const bad=S.subs.filter(c=>c.nt).length;
+    glog(direct?`traducción terminada${bad?`: ${bad} frases quedaron en el idioma original`:''}`:'mejora terminada');toast(direct?'Película traducida':'Traducción mejorada');andr('workEnd',direct?'Película traducida: '+S.subs.length+' subtítulos':'Traducción mejorada',true);
   }catch(e){
     const stop=/cancelado/.test(e.message);
-    S.imp={running:false,err:stop?null:'No se pudo mejorar la traducción: '+e.message+'. Lo ya mejorado se conserva; puedes tocar «Continuar mejora».'};
-    glog('mejora '+(stop?'en pausa':'falló: '+e.message));
+    S.imp={running:false,err:stop?null:direct?'La traducción se detuvo: '+e.message+'. Lo ya traducido se conserva; toca «Continuar traducción».':'No se pudo mejorar la traducción: '+e.message+'. Lo ya mejorado se conserva; puedes tocar «Continuar mejora».'};
+    glog((direct?'traducción ':'mejora ')+(stop?'en pausa':'falló: '+e.message));
     if(store.key()===film){S.subs=impSplit(S.subs);fixOverlaps(S.subs);store.save();commit()}
     refreshAll();
-    andr('workEnd',stop?'Mejora en pausa':'No se pudo mejorar la traducción',false);
-  }finally{andr('lRelease')}
+    andr('workEnd',(direct?'Traducción':'Mejora')+(stop?' en pausa':' detenida por un error'),false);
+  }finally{andr('lRelease');lsDel('rotulo:busy')}
 }
 
 /* --- Progreso guardado (pausar / continuar) --- */
@@ -2355,8 +2521,10 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
   if(S.gen.running)return;
   W.model=null;         // la mejora suelta el modelo de voz para ahorrar memoria: se vuelve a cargar si hace falta
   if(prog)S.genOpts=Object.assign({},S.genOpts,prog.opts);
-  if(A()&&S.genOpts.q==='max'){S.genOpts.q='small';if(prog){prog.opts.q='small'}   // «Máxima» agota la memoria del celular (build-38)
-    glog('«Máxima» no se usa en el celular (agota la memoria y Android cierra todo) → se sigue con «Precisa»')}
+  if(A()&&S.genOpts.q==='max'&&!impUsable()){S.genOpts.q='small';glog('«Máxima» necesita el motor nativo, que no está disponible en este celular → «Precisa»')}
+  // «Máxima» en el celular va en dos pasos, con un solo modelo en memoria a la vez:
+  //  1) el modelo de voz grande escribe lo que se dice, en el idioma original   2) el de lenguaje lo traduce directo al español
+  const two=!!A()&&S.genOpts.q==='max'; W.noTurbo=!!lsGet('rotulo:noTurbo');
   const o=S.genOpts;
   video.pause();
   const startSec=prog?prog.cursor:0;
@@ -2372,8 +2540,8 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
   const notify=()=>{const now=Date.now();if(now-lastNotify<3000)return;lastNotify=now;andr('workUpdate',`${fmt(S.gen.cursor).replace(/\.\d$/,'')} de ${fmt(S.dur).replace(/\.\d$/,'')} · ${S.subs.length} subtítulos`,Math.round((S.gen.p||0)*100))};
   try{
     const oa=await openAudio(startSec); src=oa.src; let realStart=oa.start;
-    const win=new Windower(src,realStart);
-    const model=ASR_MODELS[o.q]||ASR_MODELS.base;
+    const win=new Windower(src,realStart,two?20:14);   // el modelo grande tarda lo mismo con 15 que con 29 s: se le dan partes largas
+    const model=two?TURBO:ASR_MODELS[o.q]||ASR_MODELS.base;
     let lang=S.gen.lang||(o.src==='auto'?null:o.src);
     const queue=[];
     if(!lang&&S.dur>240&&src.seek){
@@ -2406,14 +2574,17 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
     }
     S.gen.lang=lang;
     const same=o.tgt==='same';
-    let task, needMT, nllbSrc=null;
-    const setLang=l=>{lang=l;S.gen.lang=l;W.prompt='';
-      nllbSrc=(o.q==='max'&&!same&&l!=='es'&&NLLB_CODES[l])||null;
-      if(nllbSrc){task='transcribe';needMT=false;lsSet('rotulo:maxGuard','1')}       // «Máxima»: se escribe en el idioma original y se traduce directo al español
+    let task, needMT, nllbSrc=null, later=false;
+    const setLang=l=>{lang=l;S.gen.lang=l;S.lang=l;W.prompt='';
+      later=two&&!same&&l!=='es';
+      nllbSrc=(!two&&o.q==='max'&&!same&&l!=='es'&&NLLB_CODES[l])||null;
+      if(later){task='transcribe';needMT=false}
+      else if(nllbSrc){task='transcribe';needMT=false}       // «Máxima»: se escribe en el idioma original y se traduce directo al español
       else{task=(same||l==='es'||l==='en')?'transcribe':'translate';needMT=!same&&l!=='es'}
-      glog(`tarea: ${task}${nllbSrc?' + traducción directa '+nllbSrc+'→español':needMT?' + traducción en→es':''} (${langName(l)})`)};
+      glog(`tarea: ${task}${later?' con el modelo grande; al terminar, traducción directa al español con el modelo de lenguaje':nllbSrc?' + traducción directa '+nllbSrc+'→español':needMT?' + traducción en→es':''} (${langName(l)})`)};
     setLang(lang);
-    await aiCall({type:'free',what:o.q==='max'?'mt':'nllb'});   // un solo traductor en memoria a la vez
+    if(two)restartJsWorker('cancelado');              // el traductor de la página no se usa: se libera su memoria
+    else await aiCall({type:'free',what:o.q==='max'?'mt':'nllb'});   // un solo traductor en memoria a la vez
     const recheck=o.src==='auto'; let voicedN=0, doubt=null, redone=false, mtChain=Promise.resolve(), eofRetry=false;
     let n=0;
     while(true){
@@ -2436,7 +2607,7 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
       if(rms(w.audio)>0.003){
         voicedN++;
         // Cada ~6 minutos con voz se vuelve a comprobar el idioma; si otro gana dos veces seguidas con claridad, se corrige
-        if(recheck&&voicedN%12===0&&rms(w.audio)>0.01){
+        if(recheck&&voicedN%(two?30:12)===0&&rms(w.audio)>0.01){
           try{const r=await aiCall({type:'detect',model,audio:w.audio.slice()});const tp=r.top&&r.top[0];
             if(tp&&tp[0]!==lang&&tp[1]>=0.7){if(doubt===tp[0]){glog(`corrección de idioma en ${fmt(w.start)}: ${langName(lang)} → ${fmtTop(r.top)}`);setLang(tp[0]);S.gen.langTop=r.top;S.gen.langChanged=true;doubt=null;
               // Lo ya traducido con el idioma equivocado se rehace desde el comienzo (una sola vez, para no entrar en un ciclo)
@@ -2446,15 +2617,16 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
             else doubt=null;
           }catch(e){if(/cancelado/.test(e.message))throw e}
         }
-        setGen(`${needMT||nllbSrc?'Escuchando y traduciendo':'Escuchando'} (${langName(lang).toLowerCase()})…`);
+        setGen(later?`Paso 1 de 2 · Escuchando y escribiendo lo que dicen (${langName(lang).toLowerCase()})…`:`${needMT||nllbSrc?'Escuchando y traduciendo':'Escuchando'} (${langName(lang).toLowerCase()})…`);
         const t1=performance.now();
         const wMask=speechMask(envelope(w.audio));   // antes de enviar el audio (en el navegador se transfiere)
         const r=await aiCall({type:'asr',model,task,language:lang,audio:w.audio},[w.audio.buffer]);
         const tVoz=(performance.now()-t1)/1000;
-        const cues0=alignCues(chunksToCues(r,w.start,wd),wMask,w.start), mtSrc=nllbSrc, mtOn=needMT, pn=n;
+        const cues0=alignCues(chunksToCues(r,w.start,wd),wMask,w.start), mtSrc=nllbSrc, mtOn=needMT, pn=n, nt=later, lg=lang;
         job=async()=>{
           let cues=cues0; const t2=performance.now();
-          if(mtSrc&&cues.length){
+          if(nt){cues=groupSentences(cues,/^(ja|zh|th)$/.test(lg));cues.forEach(c=>{c.orig=c.text})}
+          else if(mtSrc&&cues.length){
             cues=groupSentences(cues);
             const r2=await translateSafe({type:'nllb',src:mtSrc,texts:cues.map(c=>c.text)});
             if(r2)cues.forEach((c,j)=>{const tr=cleanText(r2.texts[j]);c.orig=c.text;if(tr)c.text=tr});
@@ -2464,13 +2636,13 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
             const r2=await translateSafe({type:'mt',texts:cues.map(c=>c.text)});
             if(r2)cues.forEach((c,j)=>{const tr=cleanText(r2.texts[j]);c.orig=c.text;if(tr)c.text=tr});
           }
-          cues=splitLong(cues);
+          if(!nt)cues=splitLong(cues);      // en «Máxima» se parte después de traducir
           const prev=S.subs[S.subs.length-1];
           for(const c of cues){
             if(prev&&prev.end>c.start)prev.end=Math.max(prev.start+0.3,c.start);
-            S.subs.push({id:uid(),start:+c.start.toFixed(2),end:+Math.min(S.dur,c.end).toFixed(2),text:c.text,orig:c.orig,ct:c.ct,sy:1});
+            S.subs.push({id:uid(),start:+c.start.toFixed(2),end:+Math.min(S.dur,c.end).toFixed(2),text:c.text,orig:c.orig,ct:c.ct,nt:nt?1:undefined,sy:1});
           }
-          if(pn<=30||pn%10===0)glog(`parte ${pn}: ${fmt(w.start)} (${wd.toFixed(0)} s) → ${cues.length} subtítulos · voz ${tVoz.toFixed(1)} s · traducción ${((performance.now()-t2)/1000).toFixed(1)} s`);
+          if(pn<=30||pn%10===0)glog(`parte ${pn}: ${fmt(w.start)} (${wd.toFixed(0)} s) → ${cues.length} subtítulos · ${r.skip?'sin voz, se saltó':`voz ${tVoz.toFixed(1)} s`}${nt?'':` · traducción ${((performance.now()-t2)/1000).toFixed(1)} s`}`);
         };
       }
       // Se guarda el avance solo cuando la parte quedó traducida, para no perder nada al pausar
@@ -2492,14 +2664,14 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
     if(!S.subStyle)S.subStyle=defaultSubStyle();
     S.subOn=true; clearProgress();
     const secs=Math.round((performance.now()-S.gen.t0)/1000);
-    S.gen={running:false,done:{n:S.subs.length,lang,task,needMT,secs,detected:o.src==='auto',detectFail:S.gen.detectFail,top:S.gen.langTop,changed:S.gen.langChanged,short:S.gen.short}};
+    S.gen={running:false,done:{n:S.subs.length,lang,task,needMT,secs,detected:o.src==='auto',detectFail:S.gen.detectFail,top:S.gen.langTop,changed:S.gen.langChanged,short:S.gen.short,later}};
     glog(`terminado: ${S.subs.length} subtítulos en ${secs} s`);
     commit(); refreshAll();
-    toast(`Listo: ${S.subs.length} subtítulos`);
-    andr('workEnd','Subtítulos listos: '+S.subs.length,true);
+    toast(later?`Paso 1 listo: ${S.subs.length} frases. Ahora se traducen`:`Listo: ${S.subs.length} subtítulos`);
+    andr('workEnd',later?`Paso 1 de 2 listo: ${S.subs.length} frases`:'Subtítulos listos: '+S.subs.length,!later);
     setTimeout(async()=>{
       if(S.subs.some(c=>!c.sy))await autoSync();   // subtítulos de versiones anteriores sin ajustar
-      if(impAuto()&&impUsable()&&S.subs.some(c=>c.orig&&!c.imp))improveSubs();
+      if(impWanted())improveSubs();
     },500);
   }catch(e){
     const msg=friendlyErr(e); paused=!msg;
@@ -2512,14 +2684,14 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
     refreshAll(); if(paused)toast('Pausado: puedes continuar cuando quieras');
     andr('workEnd',paused?'Subtítulos en pausa':'No se pudieron generar los subtítulos',false);
   }finally{
-    lsDel('rotulo:maxGuard');
+    lsDel('rotulo:busy');
     try{src&&src.close()}catch(e){}
     try{wake&&wake.release()}catch(e){}
   }
 }
 
 /* --- Diagnóstico: revisa cada pieza y deja el resultado en «Detalles técnicos» --- */
-const APP_BUILD='build-43';
+const APP_BUILD='build-44';
 async function runDiag(){
   const D=$('details'); if(D)D.open=true;
   const ok=(b,t)=>glog((b?'✔ ':'✘ ')+t);
@@ -2560,6 +2732,7 @@ function srtTime(t){const ms=Math.max(0,Math.round(t*1000)),p=(n,l=2)=>String(n)
 function buildSrt(){return S.subs.map((c,i)=>`${i+1}\n${srtTime(c.start)} --> ${srtTime(c.end)}\n${c.text}\n`).join('\n')}
 async function saveSrt(){
   if(!S.subs.length)return;
+  if(ntLeft())toast(`Ojo: ${ntLeft()} frases todavía están en el idioma original`);
   // mismo nombre del video: VLC y MX Player cargan el .srt automáticamente si está en la misma carpeta
   const name=(S.name.replace(/\.[^.]+$/,'')||'video')+'.srt', text=buildSrt();
   try{
@@ -2574,10 +2747,10 @@ async function saveSrt(){
 function playWithSubs(){
   if(!S.subs.length||!A())return;
   const name=(S.name.replace(/\.[^.]+$/,'')||'video')+'.srt';
-  const u=andr('saveText',name,buildSrt());
+  const left=ntLeft(), u=andr('saveText',name,buildSrt());
   if(!u){toast('No se pudieron guardar los subtítulos');return}
   const r=andr('playWithSubs',u);
-  if(r==='ok')toast('Abriendo el reproductor con los subtítulos…');
+  if(r==='ok')toast(left?`Abriendo el reproductor. ${left} frases todavía están en el idioma original.`:'Abriendo el reproductor con los subtítulos…');
   else if(r==='ok-other')toast('Abriendo el reproductor… Si no muestra los subtítulos, instala VLC (gratis) y vuelve a tocar «Ver con subtítulos».');
   else toast(r||'No se encontró un reproductor: instala VLC o MX Player');
 }
@@ -2598,7 +2771,7 @@ function renderSubsTab(){
   if(!S.url){P.innerHTML=`<div class="gen"><h3>Subtítulos automáticos</h3><p class="note">Abre un video: Rótulo escucha lo que se dice, escribe los subtítulos y los traduce al español, todo dentro de tu dispositivo.</p><button class="btn primary" data-sa="open">Elegir video</button>
     <details style="margin-top:10px"><summary class="note" style="cursor:pointer;margin:0">Detalles técnicos</summary><pre id="genLog" style="white-space:pre-wrap;font-size:11px;color:var(--muted);max-height:180px;overflow:auto">${esc(diag.join('\n'))}</pre><button class="btn sm" data-sa="copylog">Copiar detalles</button> <button class="btn sm" data-sa="diag">Probar la app</button></details></div>`;return}
   const o=S.genOpts, g=S.gen, isAndroid=!!A(), prog=!g.running?loadProgress():null;
-  if(isAndroid&&o.q==='max')o.q='small';
+  if(isAndroid&&o.q==='max'&&!impUsable())o.q='small';
   let h=`<div class="gen"><h3>Subtítulos automáticos</h3>`;
   if(g.running){
     h+=`<div class="gen-run"><div class="stage" id="genMsg">${esc(g.msg||'')}</div><div class="bar"><div id="genBar" style="width:${(g.p||0)*100}%"></div></div>
@@ -2611,8 +2784,10 @@ function renderSubsTab(){
     ${S.compat&&S.compat.placeholder?'<div class="warn" style="margin-bottom:10px">Modo solo subtítulos: este formato no se puede reproducir en el teléfono, así que verás una imagen fija. Los subtítulos salen del audio original; al terminar usa «Descargar .srt» y ábrelo con la película en VLC o MX Player.</div>':''}
     <div class="row"><label class="fld grow"><span>Idioma del video</span><select data-go="src">${Object.entries(LANGS).map(([k,v])=>`<option value="${k}" ${k===o.src?'selected':''}>${v}</option>`).join('')}</select></label>
     <label class="fld grow"><span>Subtítulos en</span><select data-go="tgt"><option value="es" ${o.tgt==='es'?'selected':''}>Español (traducir)</option><option value="same" ${o.tgt==='same'?'selected':''}>El idioma del video (sin traducir)</option></select></label></div>
-    <div class="fld"><span>Precisión</span><div class="seg"><button data-gq="base" class="${o.q==='base'?'on':''}">Rápida</button><button data-gq="small" class="${o.q==='small'?'on':''}">Precisa</button>${isAndroid?'':`<button data-gq="max" class="${o.q==='max'?'on':''}">Máxima</button>`}</div></div>
+    <div class="fld"><span>Precisión</span><div class="seg"><button data-gq="base" class="${o.q==='base'?'on':''}">Rápida</button><button data-gq="small" class="${o.q==='small'?'on':''}">Precisa</button>${isAndroid&&!impUsable()?'':`<button data-gq="max" class="${o.q==='max'?'on':''}">Máxima</button>`}</div></div>
     <p class="note">La primera vez se descargan los modelos de IA: unos 150 MB en «Rápida», unos 350 MB en «Precisa» y ${isAndroid?'el modelo de lenguaje que corrige la traducción, unos 2 GB':'algo más de 1 GB en «Máxima»'} (aproximado; usa wifi). Después quedan guardados en el dispositivo.${isAndroid?'':' «Máxima» escribe en el idioma original y lo traduce directo al español, sin pasar por inglés; es la más lenta.'}</p>`;
+    if(isAndroid&&o.q==='max')h+=`<div class="ok" style="margin-bottom:10px"><b>«Máxima»</b> trabaja en dos pasos: primero un modelo de voz más grande escribe lo que dicen en el idioma original (entiende mucho mejor cuando hay ruido o hablan bajo), y después el modelo de lenguaje lo traduce directo al español por el sentido, sin pasar por inglés. La primera vez descarga unos 900 MB más. Es la más lenta: para una película déjala trabajando de noche, con el celular cargando.</div>`;
+    if(prog&&prog.opts&&prog.opts.q!==o.q&&!g.confirm)h+=`<p class="note">«Continuar» sigue con la precisión con la que empezó («${{base:'Rápida',small:'Precisa',max:'Máxima'}[prog.opts.q]||'Precisa'}»). Para usar «${{base:'Rápida',small:'Precisa',max:'Máxima'}[o.q]}» toca «Empezar de nuevo».</p>`;
     if(false)h+=`<div class="warn">Este video dura ${fmt(S.dur).replace(/\.\d$/,'')}. ${isAndroid?'Ábrelo con el botón «Abrir video» de la app para que pueda leer el audio por partes.':`En el navegador el máximo es ${WEB_MAX_SEC/60} minutos; para películas usa la app Android.`}</div>`;
     if(g.confirm&&(S.subs.length||prog)){
       const n=S.subs.length||(prog?prog.subs.length:0);
@@ -2627,12 +2802,12 @@ function renderSubsTab(){
     if(g.done){
       const d=g.done;
       if(d.short)h+=`<div class="warn">El archivo tiene audio solo hasta ${fmt(d.short).replace(/\.\d$/,'')} de ${fmt(S.dur).replace(/\.\d$/,'')}: los subtítulos llegan hasta ahí. Si a la película le falta el final, vuelve a descargarla.</div>`;
-      h+=`<div class="ok">✓ ${d.n} subtítulos en ${d.secs>=120?Math.round(d.secs/60)+' min':d.secs+' s'}${d.detected?` · idioma detectado: ${esc(d.top?fmtTop(d.top):langName(d.lang))}`:''}${d.changed?' (corregido durante el proceso)':''}${d.needMT&&d.task==='translate'?' · traducido pasando por inglés':''}${S.genOpts.q==='max'&&d.task==='transcribe'&&d.lang!=='es'?' · traducción directa al español':''}.</div>`;
+      h+=`<div class="ok">✓ ${d.later?'Paso 1: '+d.n+' frases escuchadas':d.n+' subtítulos'} en ${d.secs>=120?Math.round(d.secs/60)+' min':d.secs+' s'}${d.detected?` · idioma detectado: ${esc(d.top?fmtTop(d.top):langName(d.lang))}`:''}${d.changed?' (corregido durante el proceso)':''}${d.needMT&&d.task==='translate'?' · traducido pasando por inglés':''}${!d.later&&S.genOpts.q==='max'&&d.task==='transcribe'&&d.lang!=='es'?' · traducción directa al español':''}.</div>`;
       if(HARD_LANGS.includes(d.lang)&&S.genOpts.q==='base')h+=`<p class="note" style="margin-top:6px">Si la traducción quedó floja, genera de nuevo con precisión «Precisa»: con ${esc(langName(d.lang).toLowerCase())} la diferencia es grande.</p>`;
       if(d.detected)h+=`<p class="note" style="margin-top:6px">${d.detectFail?'No se pudo detectar el idioma y se usó inglés. ':''}Si el idioma no es el correcto, elígelo arriba y genera de nuevo.</p>`;
     }
   }
-  if(!g.running&&!isAndroid)h+=renderCmp();
+  if(!g.running&&!S.imp.running&&(!isAndroid||impUsable()))h+=renderCmp();
   h+=`<details style="margin-top:10px"><summary class="note" style="cursor:pointer;margin:0">Detalles técnicos</summary><pre id="genLog" style="white-space:pre-wrap;font-size:11px;color:var(--muted);max-height:180px;overflow:auto">${esc(diag.join('\n'))}</pre><button class="btn sm" data-sa="copylog">Copiar detalles</button> <button class="btn sm" data-sa="diag">Probar la app</button></details>`;
   h+=`</div>`;
   if(S.subs.length&&S.subStyle&&!g.running){
@@ -2679,18 +2854,18 @@ SP.addEventListener('click',e=>{
   if(a==='srt'){saveSrt();return}
   if(a==='sync'){autoSync();return}
   if(a==='imp'){improveSubs();return}
+  if(a==='ntretry'){S.subs.forEach(c=>{if(c.nt)delete c.imp});improveSubs();return}
   if(a==='impstop'){stopImprove();return}
   if(a==='impundo'){if(!confirm('¿Volver a la traducción anterior en las líneas mejoradas?'))return;S.subs=impUndo(S.subs);commit();refreshAll();return}
   if(a==='cmp'){compareQuality();return}
-  if(a==='cmpstop'){if(S.cmp)S.cmp.running=false;killWorker(true,'detenido');return}
+  if(a==='cmpstop'){if(S.cmp)S.cmp.running=false;if(A())andr('lCancel');killWorker(true,'detenido');renderSubsTab();return}
   if(a==='cmpdel'){deleteMaxModel();return}
   if(a==='play'){playWithSubs();return}
   if(a==='battery'){andr('openBatterySettings');return}
   if(a==='diag'){runDiag();return}
   if(a==='copylog'){const t=diag.join('\n');(navigator.clipboard&&navigator.clipboard.writeText(t).then(()=>toast('Detalles copiados'),()=>toast('No se pudo copiar; selecciónalos y cópialos a mano')))||toast('Selecciona el texto y cópialo');return}
   if(a==='clear'){if(S.imp.running)stopImprove();if(S.sync.running)S.sync.running=false;S.subs=[];clearProgress();commit();refreshAll();toast('Subtítulos borrados (puedes deshacer)');return}
-  if(b.dataset.gq){S.genOpts.q=b.dataset.gq;
-    if(b.dataset.gq==='max'&&lsGet('rotulo:noMax')){lsDel('rotulo:noMax');toast('Ojo: la última vez «Máxima» hizo cerrar la app por falta de memoria.')}
+  if(b.dataset.gq){S.genOpts.q=b.dataset.gq;lsSet('rotulo:q',b.dataset.gq);if(b.dataset.gq==='max')lsDel('rotulo:noTurbo');
     renderSubsTab();return}
   if(b.dataset.sp){Object.assign(st,SUB_PRESETS[+b.dataset.sp].p);commit();renderSubsTab();return}
   if(b.dataset.sflip){st[b.dataset.sflip]=!st[b.dataset.sflip];commit();renderSubsTab();return}
