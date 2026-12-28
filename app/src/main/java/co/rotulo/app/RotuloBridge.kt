@@ -198,7 +198,7 @@ class RotuloBridge(first: MainActivity) {
     @JavascriptInterface
     fun workStart(title: String) {
         activity.requestNotificationPermission()
-        WorkService.acquire(activity.applicationContext, title)
+        WorkService.acquirePage(activity.applicationContext, title)
     }
 
     @JavascriptInterface
@@ -209,7 +209,7 @@ class RotuloBridge(first: MainActivity) {
     @JavascriptInterface
     fun workEnd(text: String, ok: Boolean) {
         try { WorkService.finished(activity, text) } catch (_: Exception) { }
-        WorkService.release(activity.applicationContext)
+        WorkService.releasePage(activity.applicationContext)
     }
 
     // --- FFmpeg nativo ---

@@ -8,7 +8,9 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -23,6 +25,12 @@ class WorkService : Service() {
         const val CHANNEL = "rotulo_trabajo"
         const val NOTIF_ID = 4210
         private val active = AtomicInteger(0)
+        private val page = AtomicInteger(0)           // trabajos pedidos por la página (subtítulos, mejora)
+        @Volatile private var alive = false           // el servicio ya está en primer plano
+        private val main = Handler(Looper.getMainLooper())
+        private var pendingStop: Runnable? = null
+        /** Tiempo que el servicio espera otro trabajo antes de detenerse. */
+        private const val GRACE_MS = 20_000L
 
         fun ensureChannel(ctx: Context) {
             val nm = ctx.getSystemService(NotificationManager::class.java)
@@ -58,20 +66,45 @@ class WorkService : Service() {
 
         /** Empieza (o se suma) al trabajo en segundo plano. */
         fun acquire(ctx: Context, title: String) {
-            if (active.incrementAndGet() == 1) {
-                try {
+            active.incrementAndGet()
+            main.post {
+                pendingStop?.let { main.removeCallbacks(it) }; pendingStop = null
+                if (alive) progressTitle(ctx, title)
+                else try {
                     ctx.startForegroundService(Intent(ctx, WorkService::class.java).putExtra("title", title))
-                } catch (_: Exception) { }
+                } catch (e: Exception) {
+                    CrashInfo.logAppend(ctx, "Android no dejó iniciar el trabajo en segundo plano: ${e.message}")
+                }
             }
         }
 
-        /** Termina un trabajo; el servicio se detiene cuando no queda ninguno. */
+        private fun progressTitle(ctx: Context, title: String) {
+            try { nm(ctx).notify(NOTIF_ID - 1, build(ctx, "Rótulo está trabajando", title, -1, true)) } catch (_: Exception) { }
+        }
+
+        /**
+         * Termina un trabajo; el servicio se detiene cuando no queda ninguno, tras una breve espera. La espera importa:
+         * al terminar los subtítulos empieza sola la mejora de la traducción, y desde Android 12 una app que está en
+         * segundo plano NO puede volver a iniciar un servicio. Si se detenía en ese instante, la mejora se quedaba
+         * sin protección y Android la congelaba o cerraba la app.
+         */
         fun release(ctx: Context) {
-            if (active.decrementAndGet() <= 0) {
-                active.set(0)
-                try { ctx.stopService(Intent(ctx, WorkService::class.java)) } catch (_: Exception) { }
+            if (active.decrementAndGet() > 0) return
+            active.set(0)
+            main.post {
+                pendingStop?.let { main.removeCallbacks(it) }
+                val r = Runnable {
+                    pendingStop = null
+                    if (active.get() <= 0) try { ctx.stopService(Intent(ctx, WorkService::class.java)) } catch (_: Exception) { }
+                }
+                pendingStop = r; main.postDelayed(r, GRACE_MS)
             }
         }
+
+        fun acquirePage(ctx: Context, title: String) { page.incrementAndGet(); acquire(ctx, title) }
+        fun releasePage(ctx: Context) { if (page.get() > 0) { page.decrementAndGet(); release(ctx) } }
+        /** La página se cayó: sus trabajos ya no van a avisar que terminaron. */
+        fun resetPage(ctx: Context) { while (page.get() > 0) releasePage(ctx); clear(ctx, NOTIF_ID) }
 
         fun progress(ctx: Context, id: Int, title: String, text: String, percent: Int) {
             try { nm(ctx).notify(id, build(ctx, title, text, percent, true)) } catch (_: Exception) { }
@@ -99,6 +132,7 @@ class WorkService : Service() {
             build(this, "Rótulo está trabajando", title, -1, true),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         )
+        alive = true
         if (wakeLock == null) {
             wakeLock = getSystemService(PowerManager::class.java)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "rotulo:trabajo")
@@ -108,6 +142,7 @@ class WorkService : Service() {
     }
 
     override fun onDestroy() {
+        alive = false
         try { wakeLock?.let { if (it.isHeld) it.release() } } catch (_: Exception) { }
         wakeLock = null
         super.onDestroy()

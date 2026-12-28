@@ -76,6 +76,7 @@ object CrashInfo {
             val am = c.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
             for (x in am.getHistoricalProcessExitReasons(c.packageName, 0, 5)) {
                 if (x.timestamp <= since) continue
+                if (x.processName != null && x.processName != c.packageName) continue   // procesos auxiliares (la página): no son la app
                 val why = when (x.reason) {
                     ApplicationExitInfo.REASON_LOW_MEMORY -> "Android la cerró por falta de memoria"
                     ApplicationExitInfo.REASON_CRASH -> "error de la app (Java)"

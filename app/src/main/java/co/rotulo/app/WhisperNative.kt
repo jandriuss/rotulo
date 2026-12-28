@@ -101,6 +101,7 @@ object WhisperNative {
         if (!available) throw IllegalStateException("motor nativo no disponible: $loadError")
         val f = modelFile(c, name)
         if (!f.exists()) download(c, name, f)
+        if (llm != 0L) { LlmNative.nFree(llm); llm = 0L }     // nunca los dos modelos a la vez: ~2 GB menos de memoria
         if (ctxModel != name || ctx == 0L) {
             if (ctx != 0L) { nFree(ctx); ctx = 0L; ctxModel = "" }
             val t = System.currentTimeMillis()
@@ -123,6 +124,7 @@ object WhisperNative {
                     if (have > 0) setRequestProperty("Range", "bytes=$have-")
                 }
                 val code = conn.responseCode
+                if (code == 416) { part.delete(); throw IOException("el archivo a medias no servía; se descarga de nuevo") }
                 if (code == 200) have = 0L else if (code != 206) throw IOException("HTTP $code")
                 val total = have + conn.contentLengthLong.coerceAtLeast(0)
                 conn.inputStream.use { inp ->
@@ -143,11 +145,11 @@ object WhisperNative {
                 return
             } catch (e: Exception) {
                 lastErr = e
-                c.pushJs("__wEvt", JSONObject().put("type", "log").put("msg", "voz nativa: la descarga se cortó (${e.message}); reintento $attempt de 6").toString())
+                c.pushJs("__wEvt", JSONObject().put("type", "log").put("msg", "la descarga del modelo se cortó (${e.message}); reintento $attempt de 6").toString())
                 Thread.sleep(3000L * attempt)
             }
         }
-        throw IOException("no se pudo descargar el modelo de voz: ${lastErr?.message}")
+        throw IOException("no se pudo descargar el modelo${if (name == "llm") " de lenguaje" else " de voz"}: ${lastErr?.message}")
     }
 
     private fun pcm(b64: String): ShortArray {
@@ -180,6 +182,7 @@ object WhisperNative {
         if (!available) throw IllegalStateException("motor nativo no disponible: $loadError")
         val f = llmFile(c)
         if (!f.exists()) download(c, "llm", f, LLM_URL)
+        if (ctx != 0L) { nFree(ctx); ctx = 0L; ctxModel = "" }  // el modelo de voz no se usa durante la mejora
         if (llm == 0L) {
             val t = System.currentTimeMillis()
             llm = LlmNative.nInit(f.absolutePath, 4096, fastCores)

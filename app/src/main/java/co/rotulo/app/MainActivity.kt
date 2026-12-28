@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -64,6 +65,15 @@ class MainActivity : ComponentActivity() {
         @Volatile var pendingPick: Uri? = null
         @Volatile var sharedLink: String? = null
         var pcm: PcmReader? = null
+        /** El video abierto. Android quita el permiso del archivo cuando la pantalla se cierra; este descriptor sigue
+         *  sirviendo mientras viva el proceso, así «Continuar» funciona aunque Rótulo se haya quitado de «Recientes». */
+        @Volatile var videoFd: ParcelFileDescriptor? = null
+    }
+
+    /** Abre el video actual para leerlo (copia independiente que hay que cerrar). */
+    fun openVideoFd(): ParcelFileDescriptor? {
+        val u = currentUri ?: return null
+        return try { contentResolver.openFileDescriptor(u, "r") } catch (_: Exception) { null } ?: try { Keep.videoFd?.dup() } catch (_: Exception) { null }
     }
 
     val web: WebView get() = Keep.web!!
@@ -162,7 +172,7 @@ class MainActivity : ComponentActivity() {
                 // reproductor la lea sin cargarla completa en memoria
                 // Video ORIGINAL servido por partes desde su URI (sin copiarlo): para archivos grandes
                 if (u.host == HOST && (u.path ?: "").startsWith("/ff/src/")) {
-                    return streamUri(currentUri ?: return null, request.requestHeaders)
+                    return streamUri(request.requestHeaders)
                 }
                 if (u.host == HOST && (u.path ?: "").startsWith("/ff/stream/")) {
                     val name = (u.lastPathSegment ?: return null).replace("..", "")
@@ -178,7 +188,15 @@ class MainActivity : ComponentActivity() {
                     else "Android cerró la página por falta de memoria; se reinició")
                 try { (view.parent as? ViewGroup)?.removeView(view) } catch (_: Exception) { }
                 try { view.destroy() } catch (_: Exception) { }
-                if (Keep.web === view) Keep.web = null
+                if (Keep.web === view) {
+                    Keep.web = null
+                    // El trabajo que coordinaba esa página ya no existe: se sueltan los motores (el de lenguaje ocupa
+                    // unos 2 GB), el audio y el aviso «está trabajando», que si no quedaba puesto gastando batería
+                    WhisperNative.cancel(); WhisperNative.llmCancel(); WhisperNative.llmRelease()
+                    Thread { synchronized(pcmLock) { try { pcm?.close() } catch (_: Exception) { }; pcm = null } }.start()
+                    WorkService.resetPage(applicationContext)
+                    CrashInfo.rotateLog(applicationContext)
+                }
                 if (current === this@MainActivity && !isDestroyed) runOnUiThread { recreate() }
                 return true
             }
@@ -266,6 +284,9 @@ class MainActivity : ComponentActivity() {
         if (Regex("(?i)\\.(srt|vtt|ass|ssa|sub)$").containsMatchIn(name)) return
         currentUri = uri
         currentName = name; currentSize = size
+        val old = Keep.videoFd
+        Keep.videoFd = try { contentResolver.openFileDescriptor(uri, "r") } catch (_: Exception) { null }
+        try { old?.close() } catch (_: Exception) { }
     }
 
     /** Guarda la referencia del video compartido; devuelve true si había uno. */
@@ -343,10 +364,11 @@ class MainActivity : ComponentActivity() {
                     "open" -> synchronized(pcmLock) {
                         pcm?.close(); pcm = null
                         val uri = currentUri ?: return json(JSONObject().put("ok", false).put("error", "no hay video abierto"))
-                        val r = PcmReader(this@MainActivity, uri, parts.getOrNull(1)?.toLongOrNull() ?: 0L, parts.getOrNull(2)?.toLongOrNull() ?: 0L)
+                        val r = PcmReader(this@MainActivity, uri, parts.getOrNull(1)?.toLongOrNull() ?: 0L, parts.getOrNull(2)?.toLongOrNull() ?: 0L) { openVideoFd() }
                         pcm = r
                         json(JSONObject().put("ok", true).put("startSec", r.startSec).put("rate", r.srcRate)
-                            .put("channels", r.channels).put("mime", r.mime).put("durationSec", r.durationUs / 1e6).put("note", r.takeNote()))
+                            .put("channels", r.channels).put("mime", r.mime).put("durationSec", r.durationUs / 1e6)
+                            .put("reader", r.label).put("note", r.takeNote()))
                     }
                     "next" -> synchronized(pcmLock) {
                         val r = pcm ?: return json(JSONObject().put("ok", false).put("error", "audio no abierto"))
@@ -360,8 +382,10 @@ class MainActivity : ComponentActivity() {
                         }
                         val note = r.takeNote()
                         WebResourceResponse("application/octet-stream", null, ByteArrayInputStream(bytes))
-                            .apply { responseHeaders = if (note.isEmpty()) mapOf("Cache-Control" to "no-store")
-                                else mapOf("Cache-Control" to "no-store", "X-Rotulo-Note" to java.net.URLEncoder.encode(note, "UTF-8")) }
+                            .apply { responseHeaders = mutableMapOf("Cache-Control" to "no-store").also { h ->
+                                if (note.isNotEmpty()) h["X-Rotulo-Note"] = java.net.URLEncoder.encode(note, "UTF-8")
+                                if (r.ended.isNotEmpty()) h["X-Rotulo-End"] = r.ended   // «file»: se acabó el archivo de verdad
+                            } }
                     }
                     "close" -> synchronized(pcmLock) {
                         pcm?.close(); pcm = null
@@ -411,8 +435,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun streamUri(uri: Uri, headers: Map<String, String>?): WebResourceResponse? {
-        val pfd = try { contentResolver.openFileDescriptor(uri, "r") } catch (_: Exception) { null } ?: return null
+    private fun streamUri(headers: Map<String, String>?): WebResourceResponse? {
+        val uri = currentUri ?: return null
+        val pfd = openVideoFd() ?: return null
         val len = pfd.statSize
         if (len <= 0) { pfd.close(); return null }
         val range = headers?.entries?.firstOrNull { it.key.equals("Range", true) }?.value
@@ -440,7 +465,7 @@ class MainActivity : ComponentActivity() {
             }
             override fun close() { try { fis.close() } catch (_: Exception) { }; try { pfd.close() } catch (_: Exception) { } }
         }
-        val mime = contentResolver.getType(uri)?.takeIf { it.startsWith("video/") } ?: "video/mp4"
+        val mime = (try { contentResolver.getType(uri) } catch (_: Exception) { null })?.takeIf { it.startsWith("video/") } ?: "video/mp4"
         val h = mutableMapOf(
             "Accept-Ranges" to "bytes", "Content-Length" to count.toString(),
             "Cache-Control" to "no-store", "Cross-Origin-Resource-Policy" to "same-origin"

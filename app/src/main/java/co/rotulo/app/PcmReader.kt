@@ -7,8 +7,8 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.system.Os
 import java.io.Closeable
-import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -17,92 +17,218 @@ import java.nio.ByteOrder
  * que es lo que necesita Whisper. Nunca carga el archivo completo en memoria, así que sirve para
  * películas de varias horas.
  *
+ * De dónde sale el audio comprimido:
+ *  - .ts con audio AAC → [TsAudio], lector propio que no se detiene en los tramos dañados;
+ *  - todo lo demás (mp4, mkv, webm…) → el lector de Android (MediaExtractor).
+ *
+ * La salida es una línea de tiempo continua: la muestra número n corresponde SIEMPRE al segundo
+ * startSec + n/16000 de la película. Los huecos (tramos dañados o sin audio) salen como silencio.
+ *
  * Remuestreo: promedio de las muestras de origen que caen en cada intervalo de salida
  * (filtro de caja + diezmado). Es suficiente para reconocimiento de voz.
  */
-class PcmReader(private val context: Context, private val uri: Uri, startMs: Long, durMs: Long = 0L) : Closeable {
+class PcmReader(
+    private val context: Context, private val uri: Uri, startMs: Long, durMs: Long = 0L,
+    private val openFd: () -> ParcelFileDescriptor?
+) : Closeable {
 
-    companion object { const val OUT_RATE = 16000; private const val MASK33 = (1L shl 33) - 1 }
+    companion object { const val OUT_RATE = 16000 }
 
-    private var extractor = MediaExtractor()
-    private val codec: MediaCodec
-    private val info = MediaCodec.BufferInfo()
+    /** Entrega trozos de audio comprimido con su hora (µs desde el comienzo de la película). */
+    private interface Source : Closeable {
+        val label: String
+        val mime: String
+        val durationUs: Long
+        fun format(): MediaFormat
+        fun seek(us: Long)
+        /** Copia el trozo actual y avanza. -1 = fin; -2 = cambió el formato: hay que volver a crear el decodificador. */
+        fun next(buf: ByteBuffer): Int
+        val timeUs: Long
+        /** true si el «fin» es el final físico del archivo (no que el lector se haya rendido). */
+        val realEnd: Boolean
+        fun note(): String = ""
+    }
 
-    var srcRate: Int; private set
-    var channels: Int; private set
-    val mime: String
-    val durationUs: Long
-    val startSec: Double
+    private inner class ExtractorSource : Source {
+        override val label = "lector de Android"
+        private val ex = MediaExtractor()
+        private val fmt: MediaFormat
+        private val t0: Long
+        private var fd: ParcelFileDescriptor? = null
+        override val mime: String
+        override val durationUs: Long
+        override var timeUs = 0L; private set
+        override val realEnd = false
 
-    private var isFloat = false
-    private var step: Double
-    private var inputDone = false
-    private var outputDone = false
-
-    // ---- Tramos dañados en .ts: Android deja de leer antes del final (p. ej. «se cortó en 51:17») ----
-    // Se busca en el archivo, por las marcas de tiempo de los paquetes, el punto donde sigue el audio y se
-    // abre otro lector desde ese byte. El hueco (si lo hay) se rellena con silencio para no correr los tiempos.
-    private val totalUs = durMs * 1000
-    private var t0Us = 0L                  // primera marca del primer lector
-    private var segBaseUs = 0L             // tiempo absoluto (desde el inicio de la película) del tramo actual
-    private var segS0 = 0L                 // marca del lector en el comienzo del tramo
-    private var lastAbsUs = 0L             // fin del último paquete enviado al decodificador
-    private var expectOutUs = -1L
-    private var pfd: ParcelFileDescriptor? = null
-    private var fileSize = 0L
-    private var headPts = -1L
-    var resyncs = 0; private set
-    private val notes = StringBuilder()
-    fun takeNote(): String { val n = notes.toString(); notes.setLength(0); return n }
-    private fun note(m: String) { if (notes.isNotEmpty()) notes.append(" | "); notes.append(m) }
-
-    // Muestras mono de origen pendientes de convertir (posición fraccional en `pos`)
-    private var src = FloatArray(1 shl 16)
-    private var srcLen = 0
-    private var pos = 0.0
-
-    init {
-        extractor.setDataSource(context, uri, null)
-        var track = -1
-        for (i in 0 until extractor.trackCount) {
-            val m = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME) ?: continue
-            if (m.startsWith("audio/")) { track = i; break }
+        init {
+            try {
+                try { ex.setDataSource(context, uri, null) }
+                catch (e: Exception) { fd = openFd() ?: throw e; ex.setDataSource(fd!!.fileDescriptor) }
+                var track = -1
+                for (i in 0 until ex.trackCount) {
+                    val m = ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME) ?: continue
+                    if (m.startsWith("audio/")) { track = i; break }
+                }
+                if (track < 0) throw IllegalStateException("El video no tiene pista de audio")
+                ex.selectTrack(track)
+                fmt = ex.getTrackFormat(track)
+                mime = fmt.getString(MediaFormat.KEY_MIME) ?: "audio/*"
+                durationUs = if (fmt.containsKey(MediaFormat.KEY_DURATION)) fmt.getLong(MediaFormat.KEY_DURATION) else 0L
+                t0 = if (durationUs > 0) 0L else ex.sampleTime.coerceAtLeast(0L)
+            } catch (e: Exception) { close(); throw e }
         }
-        if (track < 0) { extractor.release(); throw IllegalStateException("El video no tiene pista de audio") }
-        extractor.selectTrack(track)
-        val fmt = extractor.getTrackFormat(track)
-        mime = fmt.getString(MediaFormat.KEY_MIME) ?: "audio/*"
-        srcRate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-        channels = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-        durationUs = if (fmt.containsKey(MediaFormat.KEY_DURATION)) fmt.getLong(MediaFormat.KEY_DURATION) else 0L
-        step = srcRate.toDouble() / OUT_RATE
 
-        // Algunos .ts no tienen índice ni duración y Android no sabe saltar dentro de ellos: el salto cae
-        // al final (el audio "termina" en el acto) o en otro lugar. Se comprueba y, si falló, se avanza
-        // desde el principio leyendo solo las marcas de tiempo (sin decodificar), que es rápido.
-        val t0 = extractor.sampleTime.coerceAtLeast(0L)          // primera marca de tiempo del archivo
-        t0Us = t0; segS0 = t0; segBaseUs = 0L
-        var t = t0
-        if (startMs > 0) {
-            val target = t0 + startMs * 1000
-            extractor.seekTo(target, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-            t = extractor.sampleTime
+        override fun format() = fmt
+
+        override fun seek(us: Long) {
+            if (us <= 0) { ex.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC); return }
+            // Algunos archivos no tienen índice y el salto cae en otro lugar: se comprueba y, si falló, se avanza
+            // desde el principio leyendo solo las marcas de tiempo (sin decodificar), que es rápido.
+            val target = t0 + us
+            ex.seekTo(target, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            val t = ex.sampleTime
             if (t < 0 || t > target + 5_000_000 || t < target - 60_000_000) {
-                extractor.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-                t = extractor.sampleTime
-                while (t >= 0 && t < target - 200_000) { if (!extractor.advance()) { t = -1; break }; t = extractor.sampleTime }
+                ex.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                while (ex.sampleTime in 0 until target - 200_000) if (!ex.advance()) break
             }
         }
-        if (t < 0 && startMs > 0) {
-            // Android no llega hasta ese punto (tramo dañado antes): se abre directamente desde el byte que toca
-            if (resync(startMs * 1000)) t = extractor.sampleTime
-        }
-        startSec = if (t < 0) startMs / 1000.0 else (segBaseUs + (t - segS0)) / 1_000_000.0
-        lastAbsUs = (startSec * 1e6).toLong()
 
-        codec = MediaCodec.createDecoderByType(mime)
-        codec.configure(fmt, null, null, 0)
-        codec.start()
+        override fun next(buf: ByteBuffer): Int {
+            val n = ex.readSampleData(buf, 0)
+            if (n < 0) return -1
+            timeUs = ex.sampleTime - t0
+            ex.advance()
+            return n
+        }
+
+        override fun close() {
+            try { ex.release() } catch (_: Exception) { }
+            try { fd?.close() } catch (_: Exception) { }
+        }
+    }
+
+    private class FdBytes(private val pfd: ParcelFileDescriptor) : ByteSource {
+        override val size: Long = pfd.statSize
+        override fun read(pos: Long, buf: ByteArray, off: Int, len: Int): Int = Os.pread(pfd.fileDescriptor, buf, off, len, pos)
+    }
+
+    private class TsSource(private val pfd: ParcelFileDescriptor, private val ts: TsAudio) : Source {
+        override val label = "lector propio de .ts"
+        override val mime = MediaFormat.MIMETYPE_AUDIO_AAC
+        override val durationUs = 0L
+        override var timeUs = 0L; private set
+        override val realEnd = true
+        private var cfg = ts.firstCfg!!.cfg; private var rate = ts.firstCfg!!.rate; private var ch = ts.firstCfg!!.ch
+        private var newCfg = 0; private var newCount = 0
+        private var lost0 = 0; private var skip0 = 0L; private var reset0 = 0; private var told = 0
+
+        override fun format(): MediaFormat =
+            MediaFormat.createAudioFormat(mime, rate, if (ch == 7) 8 else ch).apply {
+                setByteBuffer("csd-0", ByteBuffer.wrap(byteArrayOf((cfg shr 8).toByte(), cfg.toByte())))
+            }
+
+        override fun seek(us: Long) { ts.seek(us) }
+
+        override fun next(buf: ByteBuffer): Int {
+            while (true) {
+                val f = ts.current() ?: return -1
+                if (f.cfg != cfg) {
+                    // Solo se cambia de formato si varios trozos seguidos lo confirman (una cabecera suelta es daño)
+                    if (f.cfg == newCfg) newCount++ else { newCfg = f.cfg; newCount = 1 }
+                    if (newCount >= 3 && f.ch != 0) { cfg = f.cfg; rate = f.rate; ch = f.ch; newCount = 0; return -2 }
+                    ts.advance(); continue
+                }
+                newCount = 0
+                if (f.len > buf.capacity()) { ts.advance(); continue }
+                buf.clear(); buf.put(f.data, 0, f.len)
+                timeUs = f.tUs; val n = f.len
+                ts.advance()
+                return n
+            }
+        }
+
+        override fun note(): String {
+            if (told >= 40 || (ts.lostChunks == lost0 && ts.skippedBytes == skip0 && ts.resets == reset0)) return ""
+            told++
+            val parts = ArrayList<String>()
+            if (ts.lostChunks > lost0) parts.add("${ts.lostChunks - lost0} trozo(s) de audio incompletos")
+            if (ts.skippedBytes > skip0) parts.add("${ts.skippedBytes - skip0} bytes dañados")
+            if (ts.resets > reset0) parts.add("las marcas de tiempo se reiniciaron")
+            lost0 = ts.lostChunks; skip0 = ts.skippedBytes; reset0 = ts.resets
+            return "cerca de " + clock(timeUs) + " el archivo tiene fallas (" + parts.joinToString(", ") + "): se saltó lo dañado y se siguió"
+        }
+
+        private fun clock(us: Long): String { val s = us / 1_000_000; return "%d:%02d".format(s / 60, s % 60) }
+        override fun close() { try { pfd.close() } catch (_: Exception) { } }
+    }
+
+    private val src: Source
+    private var codec: MediaCodec? = null
+    private val info = MediaCodec.BufferInfo()
+
+    var srcRate = 48000; private set
+    var channels = 2; private set
+    val mime: String get() = src.mime
+    val label: String get() = src.label
+    val durationUs: Long get() = src.durationUs
+    val startSec: Double = startMs / 1000.0
+
+    private var isFloat = false
+    private var stepLen = 3.0
+    private var draining = false          // se envió el fin al decodificador
+    private var restartCodec = false      // …para volver a crearlo con otro formato
+    private var outputDone = false
+    private var failures = 0
+    private val notes = StringBuilder()
+
+    // Hora (µs) de la próxima muestra que se agregue: es la que manda en la línea de tiempo
+    private var outUs = startMs * 1000.0
+    private var started = false
+
+    // Muestras mono de origen pendientes de convertir (posición fraccional en `pos`)
+    private var smp = FloatArray(1 shl 16)
+    private var smpLen = 0
+    private var pos = 0.0
+    // Silencio pendiente (en muestras de origen) y lo decodificado que va después de él
+    private var silence = 0.0
+    private var held = FloatArray(0)
+
+    /** true cuando el audio terminó porque se acabó el archivo. */
+    val ended: String get() = if (!outputDone) "" else if (src.realEnd) "file" else "reader"
+
+    fun takeNote(): String {
+        val s = src.note(); if (s.isNotEmpty()) note(s)
+        val n = notes.toString(); notes.setLength(0); return n
+    }
+    private fun note(m: String) { if (notes.isNotEmpty()) notes.append(" | "); notes.append(m) }
+
+    init {
+        src = openTs(durMs * 1000) ?: ExtractorSource()
+        try { src.seek(startMs * 1000); newCodec() } catch (e: Exception) { close(); throw e }
+    }
+
+    private fun openTs(totalUs: Long): Source? {
+        val pfd = try { openFd() } catch (_: Exception) { null } ?: return null
+        try {
+            val b = FdBytes(pfd)
+            if (b.size > 0) { val ts = TsAudio(b, totalUs); if (ts.supported) return TsSource(pfd, ts) }
+        } catch (_: Exception) { }
+        try { pfd.close() } catch (_: Exception) { }
+        return null
+    }
+
+    private fun newCodec() {
+        try { codec?.stop() } catch (_: Exception) { }
+        try { codec?.release() } catch (_: Exception) { }
+        codec = null
+        val f = src.format()
+        srcRate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE); channels = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+        stepLen = srcRate.toDouble() / OUT_RATE; isFloat = false
+        val c = MediaCodec.createDecoderByType(src.mime)
+        codec = c
+        c.configure(f, null, null, 0)
+        c.start()
+        draining = false; restartCodec = false
     }
 
     /** Devuelve hasta `maxSamples` muestras de 16 kHz. Un arreglo vacío significa fin del audio. */
@@ -111,219 +237,124 @@ class PcmReader(private val context: Context, private val uri: Uri, startMs: Lon
         var n = 0
         while (n < maxSamples) {
             // producir todo lo que alcance con lo ya decodificado
-            while (n < maxSamples && pos + step <= srcLen) {
+            while (n < maxSamples && pos + stepLen <= smpLen) {
                 val a = pos.toInt()
-                val b = (pos + step).toInt().coerceAtMost(srcLen).coerceAtLeast(a + 1)
+                val b = (pos + stepLen).toInt().coerceAtMost(smpLen).coerceAtLeast(a + 1)
                 var acc = 0f
-                for (i in a until b) acc += src[i]
-                val v = (acc / (b - a)) * 32767f
-                out[n++] = v.coerceIn(-32768f, 32767f).toInt().toShort()
-                pos += step
+                for (i in a until b) acc += smp[i]
+                out[n++] = ((acc / (b - a)) * 32767f).coerceIn(-32768f, 32767f).toInt().toShort()
+                pos += stepLen
             }
             if (n >= maxSamples) break
             compact()
-            if (outputDone) {
-                // vaciar lo último que quedó
-                if (srcLen > pos.toInt() && n < maxSamples) { pos = srcLen.toDouble() }
-                break
+            if (silence > 0) {
+                // El silencio se cuenta, no se guarda en memoria: un hueco de varios minutos ocuparía cientos de MB
+                val k = minOf((silence / stepLen).toInt(), maxSamples - n)
+                n += k; silence -= k * stepLen
+                if (silence >= stepLen) break
+                val rest = silence.toInt(); silence = 0.0
+                ensure(smpLen + rest + held.size)
+                java.util.Arrays.fill(smp, smpLen, smpLen + rest, 0f); smpLen += rest
+                System.arraycopy(held, 0, smp, smpLen, held.size); smpLen += held.size
+                held = FloatArray(0)
+                continue
             }
-            pump()
+            if (outputDone) break
+            try { pump() } catch (e: IllegalStateException) {
+                // Un trozo dañado puede tumbar el decodificador: se crea otro y se sigue con el trozo siguiente
+                if (++failures > 25) throw e
+                note("el decodificador falló en un trozo dañado y se reinició")
+                newCodec()
+            }
         }
         return if (n == maxSamples) out else out.copyOf(n)
     }
 
     /** Un paso de decodificación: alimenta el decodificador y recoge una salida si está lista. */
     private fun pump() {
-        if (!inputDone) {
-            val ii = codec.dequeueInputBuffer(10_000)
+        val c = codec!!
+        if (!draining) {
+            val ii = c.dequeueInputBuffer(10_000)
             if (ii >= 0) {
-                val buf = codec.getInputBuffer(ii)!!
-                var size = extractor.readSampleData(buf, 0)
-                if (size < 0 && totalUs > 0 && lastAbsUs < totalUs - 8_000_000 && resyncs < 60 && resync(nextTarget())) {
-                    buf.clear(); size = extractor.readSampleData(buf, 0)
-                }
-                if (size < 0) {
-                    codec.queueInputBuffer(ii, 0, 0, lastAbsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                    inputDone = true
-                } else {
-                    val abs = segBaseUs + (extractor.sampleTime - segS0)
-                    codec.queueInputBuffer(ii, 0, size, abs, 0)
-                    lastAbsUs = abs + 1024L * 1_000_000 / srcRate.coerceAtLeast(1)
-                    extractor.advance()
-                }
+                val n = src.next(c.getInputBuffer(ii)!!)
+                if (n < 0) {
+                    restartCodec = n == -2
+                    c.queueInputBuffer(ii, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                    draining = true
+                } else c.queueInputBuffer(ii, 0, n, src.timeUs.coerceAtLeast(0L), 0)
             }
         }
-        val oi = codec.dequeueOutputBuffer(info, 10_000)
+        val oi = c.dequeueOutputBuffer(info, 10_000)
         if (oi >= 0) {
             if (info.size > 0) {
-                // hueco por un tramo saltado: silencio del mismo largo para que los tiempos sigan siendo reales
-                val gap = if (expectOutUs >= 0) info.presentationTimeUs - expectOutUs else 0L
-                if (gap in 80_000..900_000_000) {
-                    val frames = (gap * srcRate / 1_000_000).toInt()
-                    ensure(srcLen + frames); java.util.Arrays.fill(src, srcLen, srcLen + frames, 0f); srcLen += frames
-                }
-                val ob = codec.getOutputBuffer(oi)!!
+                val ob = c.getOutputBuffer(oi)!!
                 ob.position(info.offset); ob.limit(info.offset + info.size)
-                val before = srcLen
-                append(ob.slice().order(ByteOrder.nativeOrder()))
-                expectOutUs = info.presentationTimeUs + (srcLen - before).toLong() * 1_000_000 / srcRate.coerceAtLeast(1)
+                accept(toMono(ob.slice().order(ByteOrder.nativeOrder())), info.presentationTimeUs)
+                failures = 0
             }
-            codec.releaseOutputBuffer(oi, false)
-            if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
+            val end = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+            c.releaseOutputBuffer(oi, false)
+            if (end) { if (restartCodec) newCodec() else outputDone = true }
         } else if (oi == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-            val f = codec.outputFormat
+            val f = c.outputFormat
             if (f.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) channels = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
             if (f.containsKey(MediaFormat.KEY_SAMPLE_RATE)) srcRate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             isFloat = f.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
                 f.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_FLOAT
-            step = srcRate.toDouble() / OUT_RATE
+            stepLen = srcRate.toDouble() / OUT_RATE
         }
     }
 
-    /** Convierte la salida intercalada del decodificador a mono flotante y la agrega al búfer. */
-    private fun append(bb: java.nio.ByteBuffer) {
+    /** Ubica lo decodificado en la línea de tiempo: recorta lo anterior al comienzo pedido y anota los huecos. */
+    private fun accept(a: FloatArray, tUs: Long) {
+        var from = 0
+        if (!started) {
+            val before = outUs - tUs
+            if (before > 0) from = minOf(a.size.toLong(), (before * srcRate / 1e6).toLong()).toInt()
+            if (from >= a.size) return
+            started = true
+        }
+        val gap = if (from > 0) 0.0 else tUs - outUs
+        val n = a.size - from
+        if (gap > 50_000 && gap < 6 * 3600e6) {
+            silence = gap * srcRate / 1e6
+            held = if (from == 0) a else a.copyOfRange(from, a.size)
+            outUs = tUs.toDouble()
+        } else {
+            ensure(smpLen + n); System.arraycopy(a, from, smp, smpLen, n); smpLen += n
+        }
+        outUs += n * 1e6 / srcRate
+    }
+
+    /** Convierte la salida intercalada del decodificador a mono flotante. */
+    private fun toMono(bb: ByteBuffer): FloatArray {
         val ch = channels.coerceAtLeast(1)
         val frames = if (isFloat) bb.remaining() / 4 / ch else bb.remaining() / 2 / ch
-        ensure(srcLen + frames)
+        val o = FloatArray(frames)
         if (isFloat) {
             val fb = bb.asFloatBuffer()
-            for (f in 0 until frames) { var s = 0f; for (c in 0 until ch) s += fb.get(); src[srcLen++] = s / ch }
+            for (f in 0 until frames) { var s = 0f; for (c in 0 until ch) s += fb.get(); o[f] = s / ch }
         } else {
             val sb = bb.asShortBuffer()
-            for (f in 0 until frames) { var s = 0f; for (c in 0 until ch) s += sb.get() / 32768f; src[srcLen++] = s / ch }
+            for (f in 0 until frames) { var s = 0f; for (c in 0 until ch) s += sb.get() / 32768f; o[f] = s / ch }
         }
+        return o
     }
 
-    // ---------------- búsqueda en el .ts ----------------
-
-    private fun ensureFile(): Boolean {
-        if (pfd != null) return true
-        return try {
-            pfd = context.contentResolver.openFileDescriptor(uri, "r"); fileSize = pfd!!.statSize
-            if (fileSize <= 0) fileSize = FileInputStream(pfd!!.fileDescriptor).channel.size()
-            fileSize > 1_000_000
-        } catch (_: Exception) { false }
-    }
-
-    private fun readAt(off: Long, len: Int): ByteBuffer? = try {
-        val ch = FileInputStream(pfd!!.fileDescriptor).channel
-        val bb = ByteBuffer.allocate(len); var p = off
-        while (bb.hasRemaining()) { val n = ch.read(bb, p); if (n <= 0) break; p += n }
-        bb.flip(); bb
-    } catch (_: Exception) { null }
-
-    /** Primer PTS de audio (stream_id 0xC0–0xDF) desde `off`: (pts 90 kHz, byte del paquete) o null. */
-    private fun audioPtsFrom(off: Long, window: Int = 1 shl 19): Pair<Long, Long>? {
-        val b = readAt(off, window) ?: return null
-        val n = b.limit()
-        var i = 0
-        while (i + 376 < n && !(b.get(i) == 0x47.toByte() && b.get(i + 188) == 0x47.toByte() && b.get(i + 376) == 0x47.toByte())) i++
-        while (i + 188 <= n) {
-            if (b.get(i) != 0x47.toByte()) { i++; continue }
-            val pusi = (b.get(i + 1).toInt() and 0x40) != 0
-            val afc = (b.get(i + 3).toInt() shr 4) and 3
-            var p = i + 4
-            if (afc == 2 || afc == 3) p += 1 + (b.get(i + 4).toInt() and 0xff)
-            if (pusi && (afc == 1 || afc == 3) && p + 14 <= i + 188 &&
-                b.get(p) == 0.toByte() && b.get(p + 1) == 0.toByte() && b.get(p + 2) == 1.toByte()) {
-                val sid = b.get(p + 3).toInt() and 0xff
-                val hasPts = (b.get(p + 7).toInt() and 0x80) != 0
-                if (sid in 0xC0..0xDF && hasPts) {
-                    val q = p + 9
-                    val pts = ((b.get(q).toLong() and 0x0E) shl 29) or ((b.get(q + 1).toLong() and 0xFF) shl 22) or
-                        ((b.get(q + 2).toLong() and 0xFE) shl 14) or ((b.get(q + 3).toLong() and 0xFF) shl 7) or
-                        ((b.get(q + 4).toLong() and 0xFE) shr 1)
-                    return Pair(pts, off + i)
-                }
-            }
-            i += 188
-        }
-        return null
-    }
-
-    /** Tiempo absoluto (µs desde el comienzo de la película) del audio en `off`, y el byte exacto. */
-    private fun absAt(off: Long): Pair<Long, Long>? {
-        if (headPts < 0) headPts = audioPtsFrom(0)?.first ?: return null
-        var o = off
-        repeat(8) {
-            val r = audioPtsFrom(o)
-            if (r != null) return Pair(((r.first - headPts) and MASK33) * 100 / 9, r.second)
-            o += 1 shl 19
-            if (o >= fileSize) return null
-        }
-        return null
-    }
-
-    /** Busca el byte donde el audio va por `targetUs` y abre ahí un lector nuevo. */
-    private fun resync(targetUs: Long): Boolean {
-        if (!ensureFile()) return false
-        val limitUs = if (totalUs > 0) totalUs + 600_000_000 else Long.MAX_VALUE   // marcas absurdas = tramo roto
-        var lo = 0L; var hi = fileSize - 188
-        var guard = 0
-        while (hi - lo > (1 shl 18) && guard++ < 48) {
-            val mid = (lo + hi) / 2
-            val a = absAt(mid)
-            if (a == null || a.first > limitUs || a.first >= targetUs) hi = mid else lo = mid
-        }
-        var off = lo
-        for (attempt in 0 until 40) {
-            if (off >= fileSize - 188) break
-            val a = absAt(off)
-            if (a == null) { off += 1 shl 20; continue }
-            if (a.first in targetUs - 20_000_000..limitUs) {
-                val ex = MediaExtractor()
-                try {
-                    ex.setDataSource(pfd!!.fileDescriptor, a.second, fileSize - a.second)
-                    var tr = -1
-                    for (k in 0 until ex.trackCount) if (ex.getTrackFormat(k).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true) { tr = k; break }
-                    if (tr >= 0) {
-                        ex.selectTrack(tr)
-                        val s0 = ex.sampleTime
-                        while (ex.sampleTime >= 0 && a.first + (ex.sampleTime - s0) < targetUs - 30_000) { if (!ex.advance()) break }
-                        if (s0 >= 0 && ex.sampleTime >= 0) {
-                            val skipped = (a.first + (ex.sampleTime - s0) - targetUs) / 1e6
-                            try { extractor.release() } catch (_: Exception) { }
-                            extractor = ex; segBaseUs = a.first; segS0 = s0; resyncs++
-                            note("tramo con fallas en %s: se siguió leyendo desde ahí%s".format(clock(targetUs),
-                                if (skipped > 1) " (se saltaron %.0f s)".format(skipped) else ""))
-                            return true
-                        }
-                    }
-                } catch (_: Exception) { }
-                try { ex.release() } catch (_: Exception) { }
-            }
-            off = maxOf(off, a.second) + (1 shl 20)   // ese punto no sirve: se avanza ~1 MB (unos segundos)
-        }
-        note("no se pudo seguir leyendo el audio después de " + clock(targetUs))
-        return false
-    }
-
-    // Si se vuelve a cortar casi en el mismo punto, se salta un poco más cada vez (2 s, 4 s, 6 s…)
-    private var prevCut = -1L; private var sameCut = 0
-    private fun nextTarget(): Long {
-        val t = lastAbsUs + 50_000
-        if (prevCut >= 0 && t - prevCut < 2_000_000) { sameCut++ } else sameCut = 0
-        prevCut = t
-        return t + sameCut * 2_000_000L
-    }
-
-    private fun clock(us: Long): String { val s = us / 1_000_000; return "%d:%02d".format(s / 60, s % 60) }
-
-    private fun ensure(cap: Int) { if (cap > src.size) src = src.copyOf(maxOf(cap, src.size * 2)) }
+    private fun ensure(cap: Int) { if (cap > smp.size) smp = smp.copyOf(maxOf(cap, smp.size * 2)) }
 
     /** Descarta las muestras ya consumidas para que el búfer no crezca. */
     private fun compact() {
         val drop = pos.toInt()
         if (drop > 0) {
-            System.arraycopy(src, drop, src, 0, srcLen - drop)
-            srcLen -= drop; pos -= drop
+            System.arraycopy(smp, drop, smp, 0, smpLen - drop)
+            smpLen -= drop; pos -= drop
         }
     }
 
     override fun close() {
-        try { codec.stop() } catch (_: Exception) { }
-        try { codec.release() } catch (_: Exception) { }
-        try { extractor.release() } catch (_: Exception) { }
-        try { pfd?.close() } catch (_: Exception) { }
+        try { codec?.stop() } catch (_: Exception) { }
+        try { codec?.release() } catch (_: Exception) { }
+        try { src.close() } catch (_: Exception) { }
     }
 }
