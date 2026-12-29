@@ -2388,7 +2388,7 @@ function hyPrompt(lang,before,block,after){
   let bg=`This is dialogue from a movie, spoken in ${HY_LANG[lang]||'another language'} and written down by a speech recognizer, so some words may be misheard. Translate it as natural, colloquial Latin American Spanish, the way a real person would say it in that scene.`;
   if(before.length)bg+='\nPrevious lines:\n'+before.map(c=>`${c.orig} => ${c.text}`).join('\n');
   if(after.length)bg+='\nNext lines:\n'+after.map(c=>c.orig).join('\n');
-  return '\x01[Background Information]\n'+bg+'\n\nPlease translate the following text into Spanish, taking the provided background information into consideration. Only output the translated result without any additional explanation'+(block.length>1?', keeping one numbered line for each numbered line':'')+'.\n\n[Source Text]\n'+(block.length>1?block.map((c,i)=>`${i+1}. ${c.orig}`).join('\n'):block[0].orig);
+  return '\x01[Background Information]\n'+bg+'\n\nPlease translate the following text into Spanish, taking the provided background information into consideration. Only output the translated result without any additional explanation, keeping one numbered line for each numbered line.\n\n[Source Text]\n'+block.map((c,i)=>`${i+1}. ${c.orig}`).join('\n');
 }
 /* Interjecciones: los modelos las traducen mal («ん?» → «¿?») y gastan tiempo. Solo si la línea es únicamente eso. */
 const INTERJ={ja:{'ん':['Mm…','¿Eh?'],'んん':['Mm…','¿Eh?'],'え':['Eh…','¿Eh?'],'えっ':['¿Eh?','¿Eh?'],'ええ':['Sí.','¿Eh?'],'うん':['Sí.','¿Sí?'],'うんうん':['Sí, sí.','¿Sí?'],'ううん':['No.','¿No?'],'はい':['Sí.','¿Sí?'],'あ':['Ah…','¿Ah?'],'あっ':['¡Ah!','¿Ah?'],'ああ':['Ah…','¿Ah?'],'あー':['Ah…','¿Ah?'],'おお':['Oh…','¿Oh?'],'ね':['¿Sí?','¿Sí?']},
@@ -2415,7 +2415,9 @@ async function ntBlock(lang,list,i,n,tr='qwen'){
     const b=idx.map(j=>list[j]),[bf,af]=ctx(idx[0],idx[idx.length-1]);
     const r=await wCall('lGenerate',(tr==='hy'?hyPrompt:ntPrompt)(lang,bf,b,af),Math.min(1200,60+b.length*70)); ms+=r.ms||0; asks++;
     const p=impParse(r.text,b.length);
-    if(b.length===1&&!p[0])p[0]=cleanText(String(r.text).split('\n').find(x=>x.trim())||'').replace(/^["«“]|["»”]$/g,'');
+    // Hy-MT2 a veces repite los títulos del pedido antes de la traducción: sin número, vale la última línea que no sea un título
+    const free=String(r.text).split('\n').filter(x=>x.trim()&&!(tr==='hy'&&/^\s*[\[【]|=>|[:：]\s*$/.test(x)));
+    if(b.length===1&&!p[0])p[0]=cleanText((tr==='hy'?free[free.length-1]:free[0])||'').replace(/^["«“]|["»”]$/g,'');
     b.forEach((c,k)=>{const t=p[k]&&dedupeLoops(p[k]);if(ntOk(t,c)){c.text=t;delete c.nt;c.dt=1;c.imp=true}});
   };
   const all=[];for(let j=i;j<Math.min(list.length,i+n);j++)if(list[j].nt)all.push(j);
@@ -2424,9 +2426,9 @@ async function ntBlock(lang,list,i,n,tr='qwen'){
   await ask(todo);
   let miss=todo.filter(j=>list[j].nt);
   if(miss.length&&todo.length>1){
-    for(let k=0;k<miss.length;k+=4)await ask(miss.slice(k,k+4));
+    if(todo.length>4)for(let k=0;k<miss.length;k+=4)await ask(miss.slice(k,k+4));
     miss=miss.filter(j=>list[j].nt);
-    if(miss.length&&todo.length>4)for(const j of miss)await ask([j]);
+    for(const j of miss)await ask([j]);
     miss=miss.filter(j=>list[j].nt);
   }
   miss.forEach(j=>list[j].imp=true);          // queda en el idioma original; se puede reintentar al final
@@ -2778,7 +2780,7 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
 }
 
 /* --- Diagnóstico: revisa cada pieza y deja el resultado en «Detalles técnicos» --- */
-const APP_BUILD='build-45';
+const APP_BUILD='build-46';
 async function runDiag(){
   const D=$('details'); if(D)D.open=true;
   const ok=(b,t)=>glog((b?'✔ ':'✘ ')+t);
