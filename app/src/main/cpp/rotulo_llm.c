@@ -57,10 +57,21 @@ Java_co_rotulo_app_LlmNative_nFree(JNIEnv *env, jclass cls, jlong h) {
     free(r);
 }
 
+// Busca en el vocabulario del modelo la marca de control que contiene `name` (p. ej. «hy_User»); -1 si no está.
+// Se busca en vez de escribirla a mano porque lleva caracteres raros y un error ahí arruinaría la traducción sin avisar.
+static llama_token find_ctrl(const struct llama_vocab *v, const char *name) {
+    int n = llama_vocab_n_tokens(v);
+    for (int i = n - 1; i >= 0; i--) {
+        const char *t = llama_vocab_get_text(v, i);
+        if (t && t[0] == '<' && strlen(t) < 40 && strstr(t, name)) return i;
+    }
+    return -1;
+}
+
 JNIEXPORT void JNICALL
 Java_co_rotulo_app_LlmNative_nCancel(JNIEnv *env, jclass cls) { (void) env; (void) cls; g_llm_abort = true; }
 
-// Genera la respuesta a un prompt ya armado (formato ChatML de Qwen). Devuelve UTF-8; prefijo "ERR:" si falla.
+// Genera la respuesta a un prompt ya armado (formato ChatML de Qwen, o byte 1 + texto para Hy-MT2). Devuelve UTF-8; prefijo "ERR:" si falla.
 JNIEXPORT jbyteArray JNICALL
 Java_co_rotulo_app_LlmNative_nGenerate(JNIEnv *env, jclass cls, jlong h, jbyteArray jprompt, jint max_tokens, jfloat temp) {
     (void) cls;
@@ -75,14 +86,35 @@ Java_co_rotulo_app_LlmNative_nGenerate(JNIEnv *env, jclass cls, jlong h, jbyteAr
     prompt[plen] = 0;
 
     const struct llama_vocab *vocab = llama_model_get_vocab(r->model);
-    int n_prompt = -llama_tokenize(vocab, prompt, plen, NULL, 0, true, true);
+    // Un pedido que empieza con el byte 1 es para el traductor Hy-MT2: aquí se arma su formato de conversación
+    bool hy = plen > 0 && prompt[0] == 1;
+    const char *ptxt = hy ? prompt + 1 : prompt; int ptl = hy ? plen - 1 : plen;
+    llama_token head[2]; int n_head = 0; llama_token tail = -1;
+    if (hy) {
+        llama_token u = find_ctrl(vocab, "hy_User"), bos = llama_vocab_bos(vocab);
+        tail = find_ctrl(vocab, "hy_Assistant");
+        if (bos >= 0) head[n_head++] = bos;
+        if (u >= 0) head[n_head++] = u;
+        if (u < 0 || tail < 0) {                    // otras marcas: se usa la plantilla que trae el propio modelo
+            hy = false; n_head = -1;
+            const char *tm = llama_model_chat_template(r->model, NULL);
+            struct llama_chat_message msg = { "user", prompt + 1 };
+            int fcap = plen * 2 + 512; char *f = (char *) malloc((size_t) fcap + 1);
+            int fl = tm ? llama_chat_apply_template(tm, &msg, 1, true, f, fcap) : -1;
+            if (fl > 0 && fl <= fcap && strstr(tm, "hy_")) { f[fl] = 0; free(prompt); prompt = f; plen = fl; ptxt = prompt; ptl = fl; n_head = 0; }
+            else free(f);
+        }
+    }
+    int n_prompt = n_head < 0 ? 0 : -llama_tokenize(vocab, ptxt, ptl, NULL, 0, !hy, !hy);
     llama_token *toks = NULL;
     struct llama_sampler *smpl = NULL;
     struct llama_batch_ext *batch = NULL;
-    if (n_prompt <= 0) { err = "tokenizar"; goto done; }
+    if (n_prompt <= 0) { err = n_head < 0 ? "el modelo no es el traductor esperado" : "tokenizar"; goto done; }
+    const int n_body = n_prompt; if (hy) n_prompt += n_head + 1;
     if (n_prompt + max_tokens > r->n_ctx) { snprintf(errbuf, sizeof errbuf, "texto muy largo (%d tokens)", n_prompt); err = errbuf; goto done; }
     toks = (llama_token *) malloc(sizeof(llama_token) * (size_t) n_prompt);
-    llama_tokenize(vocab, prompt, plen, toks, n_prompt, true, true);
+    if (hy) { memcpy(toks, head, sizeof(llama_token) * (size_t) n_head); toks[n_prompt - 1] = tail; }
+    llama_tokenize(vocab, ptxt, ptl, toks + (hy ? n_head : 0), n_body, !hy, !hy);
 
     int n_keep = 0;
     while (n_keep < r->n_prev && n_keep < n_prompt - 1 && r->prev[n_keep] == toks[n_keep]) n_keep++;
@@ -110,7 +142,9 @@ Java_co_rotulo_app_LlmNative_nGenerate(JNIEnv *env, jclass cls, jlong h, jbyteAr
         if (i == 0) { free(r->prev); r->prev = toks; r->n_prev = n_prompt; toks = NULL; }
         n_pos += n_cur;
         llama_token t = llama_sampler_sample(smpl, r->ctx, -1);
-        if (llama_vocab_is_eog(vocab, t)) break;
+        if (llama_vocab_is_eog(vocab, t) || llama_vocab_is_control(vocab, t)) break;
+        const char *tt = llama_vocab_get_text(vocab, t);
+        if (tt && tt[0] == '<' && strstr(tt, "hy_")) break;      // fin del turno en Hy-MT2
         char piece[256];
         int n = llama_token_to_piece(vocab, t, piece, sizeof piece, 0, false);
         if (n > 0) {

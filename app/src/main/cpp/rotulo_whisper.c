@@ -140,9 +140,9 @@ Java_co_rotulo_app_WhisperNative_nTranscribe(JNIEnv *env, jclass cls, jlong ctxp
     const float *vp = NULL; int nvp = 0; double speech = -1;
     if (vad && g_vad && whisper_vad_detect_speech(g_vad, f, n)) {
         vp = whisper_vad_probs(g_vad); nvp = whisper_vad_n_probs(g_vad);
-        int k = 0; for (int i = 0; i < nvp; i++) if (vp[i] >= 0.35f) k++;
+        int k = 0; for (int i = 0; i < nvp; i++) if (vp[i] >= 0.2f) k++;
         speech = k * (double) VAD_HOP / 16000.0;
-        if (speech < 0.25) {
+        if (speech < 0.2) {
             free(f);
             const char *none = "{\"ok\":true,\"lang\":\"\",\"segs\":[],\"sp\":0,\"skip\":true}";
             jbyteArray o = (*env)->NewByteArray(env, (jsize) strlen(none));

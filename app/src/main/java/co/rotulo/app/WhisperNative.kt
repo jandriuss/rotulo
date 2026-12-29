@@ -86,7 +86,7 @@ object WhisperNative {
         put("sys", if (available) try { nSystemInfo() } catch (_: Throwable) { "" } else "")
         val m = JSONObject(); MODELS.keys.forEach { k -> val f = modelFile(c, k); m.put(k, if (f.exists()) f.length() else 0) }
         put("models", m); put("loaded", ctxModel)
-        val lf = llmFile(c); put("llm", if (lf.exists()) lf.length() else 0); put("llmLoaded", llm != 0L); put("fast", fastCores)
+        val lf = llmFile(c); put("llm", if (lf.exists()) lf.length() else 0); val hf = llmFile(c, "hy"); put("hy", if (hf.exists()) hf.length() else 0); put("llmLoaded", llm != 0L); put("fast", fastCores)
     }.toString()
 
     fun cancel() { gen.incrementAndGet(); if (available) try { nCancel() } catch (_: Throwable) {} }
@@ -159,7 +159,7 @@ object WhisperNative {
                 Thread.sleep(3000L * attempt)
             }
         }
-        throw IOException("no se pudo descargar el modelo${if (name == "llm") " de lenguaje" else " de voz"}: ${lastErr?.message}")
+        throw IOException("no se pudo descargar el modelo${if (name == "llm") " de lenguaje" else if (name == "hy") " traductor" else " de voz"}: ${lastErr?.message}")
     }
 
     private fun pcm(b64: String): ShortArray {
@@ -183,21 +183,28 @@ object WhisperNative {
         JSONObject().put("type", "asr").put("res", JSONObject(raw)).put("ms", System.currentTimeMillis() - t)
     }
 
-    // --- Modelo de lenguaje (Qwen 2.5 3B, llama.cpp) para mejorar la traducción con contexto ---
-    private const val LLM_URL = "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf"
+    // --- Modelos de texto (llama.cpp). «qwen»: general, mejora y traduce con contexto. «hy»: hecho solo para traducir ---
+    private val LLMS = mapOf(
+        "qwen" to "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf",
+        "hy" to "https://huggingface.co/tencent/Hy-MT2-1.8B-GGUF/resolve/main/Hy-MT2-1.8B-Q4_K_M.gguf")
     @Volatile private var llm = 0L
-    fun llmFile(c: Context) = File(File(c.filesDir, "llm").apply { mkdirs() }, "qwen2.5-3b-instruct-q4_k_m.gguf")
+    @Volatile private var llmName = ""
+    fun llmFile(c: Context, name: String = "qwen") =
+        File(File(c.filesDir, "llm").apply { mkdirs() }, (LLMS[name] ?: LLMS.getValue("qwen")).substringAfterLast('/'))
 
-    fun llmPrepare(c: MainActivity, id: Int) = run(c, id) {
+    fun llmPrepare(c: MainActivity, id: Int, name: String = "qwen") = run(c, id) {
         if (!available) throw IllegalStateException("motor nativo no disponible: $loadError")
-        val f = llmFile(c)
-        if (!f.exists()) download(c, "llm", f, LLM_URL)
+        val url = LLMS[name] ?: throw IllegalArgumentException("modelo desconocido: $name")
+        val f = llmFile(c, name)
+        if (!f.exists()) download(c, if (name == "qwen") "llm" else name, f, url)
         if (ctx != 0L) { nFree(ctx); ctx = 0L; ctxModel = "" }  // el modelo de voz no se usa durante la mejora
+        if (llm != 0L && llmName != name) { LlmNative.nFree(llm); llm = 0L }
         if (llm == 0L) {
             val t = System.currentTimeMillis()
             llm = LlmNative.nInit(f.absolutePath, 4096, fastCores)
             if (llm == 0L) { f.delete(); throw IOException("el modelo de lenguaje no se pudo abrir (se borró; vuelve a intentar)") }
-            c.pushJs("__wEvt", JSONObject().put("type", "log").put("msg", "mejora: modelo de lenguaje cargado en ${System.currentTimeMillis() - t} ms · $fastCores hilos").toString())
+            llmName = name
+            c.pushJs("__wEvt", JSONObject().put("type", "log").put("msg", "modelo de texto «$name» cargado en ${System.currentTimeMillis() - t} ms · $fastCores hilos").toString())
         }
         JSONObject().put("type", "ready").put("model", "llm")
     }
@@ -212,7 +219,11 @@ object WhisperNative {
 
     fun llmCancel() { gen.incrementAndGet(); if (available) try { LlmNative.nCancel() } catch (_: Throwable) {} }
     fun llmRelease() { exec.execute { if (llm != 0L) { LlmNative.nFree(llm); llm = 0L } } }
-    fun llmDelete(c: Context): Boolean { llmCancel(); llmRelease(); exec.execute { llmFile(c).delete() }; return true }
+    fun llmDelete(c: Context, name: String = "qwen"): Int {
+        val f = llmFile(c, name); val part = File(f.path + ".part"); val mb = ((f.length() + part.length()) / 1048576).toInt()
+        llmCancel(); llmRelease(); exec.execute { f.delete(); part.delete() }
+        return mb
+    }
 
     /** Borra un solo modelo de voz (y su descarga a medias). Devuelve los MB liberados. */
     fun deleteModel(c: Context, name: String): Int {
