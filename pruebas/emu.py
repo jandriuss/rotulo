@@ -85,7 +85,7 @@ else:
 shot('ts'); pg.ev("document.querySelector('#btnOpen').click()",True); time.sleep(2); tap('Todas las carpetas'); sh('input keyevent BACK'); time.sleep(1); say('raíz',texts()); shot('raiz'); 
 for _ in range(4): sh('input keyevent BACK'); time.sleep(.6)
 say('tras cancelar sigue el video',pg.ev(f'{S}.name'),texts()[:1])
-say('== 5 sin permiso: selector de Android'); sh(f'appops set {P} MANAGE_EXTERNAL_STORAGE default'); time.sleep(2); sh(f'am force-stop {P}'); sh(f'am start -W -n {P}/.MainActivity'); time.sleep(6); pg=Page()
+say('== 5 sin permiso: selector de Android'); sh(f'appops set --uid {P} MANAGE_EXTERNAL_STORAGE default'); say('permiso',sh(f'appops get {P} MANAGE_EXTERNAL_STORAGE').strip()); time.sleep(2); sh(f'am force-stop {P}'); sh(f'am start -W -n {P}/.MainActivity'); time.sleep(6); pg=Page()
 pg.ev("window.R=null;window.__saved=e=>{if(e.progress==null)window.R=e};RotuloAndroid.saveTextAs('t1','mi peli.srt','hola ñ');0"); time.sleep(2); shot('donde'); say(texts()); tap('^Elegir una carpeta$'); time.sleep(3); shot('selector-android'); say('selector',texts()[:20]); tap('(?i)^(save|guardar)$'); say(json.dumps(wait(pg,'window.R'))); say(sh('find /sdcard -name "mi peli*" -exec ls -la {} \\; -exec cat {} \\;'))
 pg.ev("window.R=null;"+mk.replace('NAME',"'exportado2.mp4'")); pg.ev("RotuloAndroid.moveAs('m2',U)"); time.sleep(2); tap('^Elegir una carpeta$'); time.sleep(3); tap('(?i)^(save|guardar)$'); say(json.dumps(wait(pg,'window.R'))); time.sleep(2); say(sh('find /sdcard -name "exportado2*" -exec ls -la {} \\;'))
 pg.ev("window.R=null;RotuloAndroid.saveTextAs('t3','x.srt','x');0"); time.sleep(2); sh('input keyevent BACK'); time.sleep(1); say('cancelar',json.dumps(pg.ev('window.R')))
