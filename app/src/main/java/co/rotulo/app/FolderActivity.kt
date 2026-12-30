@@ -55,11 +55,11 @@ class FolderActivity : ComponentActivity() {
         fun canUse() = Build.VERSION.SDK_INT >= 30
         fun allowed() = canUse() && Environment.isExternalStorageManager()
 
-        /** Orden y filtro de una carpeta: primero carpetas, luego videos; el resto no se muestra. */
+        /** Orden y filtro de una carpeta: primero las carpetas ocultas (es lo que se viene a buscar), luego las demás y los videos. */
         fun entries(dir: File, withFiles: Boolean): List<File>? {
             val all = dir.listFiles() ?: return null
             return all.filter { it.isDirectory || (withFiles && it.extension.lowercase(Locale.ROOT).let { e -> e in VIDEO || e in SUBS }) }
-                .sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.trimStart('.').lowercase(Locale.ROOT) })
+                .sortedWith(compareBy<File> { !it.isDirectory }.thenBy { !it.name.startsWith(".") }.thenBy { it.name.lowercase(Locale.ROOT) })
         }
 
         fun size(n: Long) = when {

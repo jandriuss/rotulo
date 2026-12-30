@@ -41,4 +41,4 @@ jobs:
         run: |
           git config user.name emulador; git config user.email emulador@users.noreply.github.com
           mkdir -p pruebas/res-${{ matrix.api }}; echo "terminado $(date)" > pruebas/res-${{ matrix.api }}/fin.txt
-          git add pruebas; git commit -qm "resultados api ${{ matrix.api }}"; git pull -q --rebase -X theirs origin emulador; git push -q origin HEAD:emulador
+          git add pruebas; git commit -qm "resultados api ${{ matrix.api }}"; git stash -q || true; git pull -q --rebase -X theirs origin emulador; git push -q origin HEAD:emulador
