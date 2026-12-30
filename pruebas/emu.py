@@ -58,7 +58,7 @@ sh('input keyevent BACK'); time.sleep(2); shot('explorador'); say('explorador',t
 say('abierto',wait(pg,f'{S}.dur>0&&!{S}.loading&&JSON.stringify([{S}.name,{S}.dur,{S}.file.size])'),'tamaño real',sh('stat -c %s "/sdcard/.privado/peli oculta.mp4"').strip()); shot('abierta')
 say('audio nativo',pg.ev("(async()=>{const r=await(await fetch('/pcm/open/0/5000')).json();const b=await(await fetch('/pcm/next/16000')).arrayBuffer();await fetch('/pcm/close');return JSON.stringify([r.ok,r.error||'',b.byteLength,RotuloAndroid.nativeAudioFor("+S+".name,"+S+".file.size)])})()"))
 say('== 2 guardar .srt junto al video oculto')
-pg.ev(f"{S}.subs=[{{id:'a',start:1,end:2,text:'Hola señor ñandú',orig:'x',sy:1}}];window.__rotulo.commit();document.querySelector('[data-tab=subs]')&&document.querySelector('[data-tab=subs]').click();0"); pg.ev("(async()=>{for(const b of document.querySelectorAll('button'))if(b.textContent.trim()==='Subtítulos')b.click()})()"); time.sleep(1)
+pg.ev(f"window.__rotulo.commit();{S}.subs=[{{id:'a',start:1,end:2,text:'Hola señor ñandú',orig:'x',sy:1}}];window.__rotulo.commit();const q=t=>document.querySelector('[aria-label='+t+'],[title='+t+']');q('Deshacer').click();q('Rehacer').click();0"); time.sleep(1)
 say('botón',pg.ev("(()=>{const b=document.querySelector('[data-sa=srtas]');if(!b)return 'no está';b.scrollIntoView({block:'center'});return b.textContent})()")); shot('panel')
 def srtas(): pg.ev("document.querySelector('[data-sa=srtas]').click()",True); time.sleep(2)
 srtas(); shot('guardar'); say('empieza en',texts()[:3]); tap('^Guardar aquí$'); time.sleep(2); shot('guardado'); say('toast',pg.ev("document.querySelector('#toast').textContent")); say(sh('ls -la /sdcard/.privado; cat "/sdcard/.privado/peli oculta.srt"'))
