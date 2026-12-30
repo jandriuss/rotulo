@@ -4,21 +4,23 @@ dialogo ['¿Dónde está el archivo?', 'Galería o archivos', 'Todas las carpeta
 ajustes ['Rótulo', '1.0', 'Allow access to manage all files', 'Allow this app to read, modify and delete all files on this device or any connected storage volumes. If granted, app may access files without your explicit knowledge.', 'All files access']
 interruptores 1
 permiso Uid mode: MANAGE_EXTERNAL_STORAGE: allow
-proceso vivo 3506
+proceso vivo 3652
 explorador ['Elige un video', 'Almacenamiento del celular', '📁  .privado', 'Carpeta oculta', '📁  Alarms', 'Carpeta', '📁  Android', 'Carpeta', '📁  Audiobooks', 'Carpeta', '📁  DCIM', 'Carpeta', '📁  Documents', 'Carpeta', '📁  Download', 'Carpeta', '📁  Movies', 'Carpeta', 'Cancelar']
 dentro ['Elige un video', 'Almacenamiento del celular  ›  .privado', '🎬  otra.ts', '204 KB · 30 dic 2026', '🎬  peli oculta.mp4', '140 KB · 30 dic 2026', 'Cancelar']
 abierto ["peli oculta.mp4",12,143365] tamaño real 143365
 audio nativo [true,"",32000,true]
 == 2 guardar .srt junto al video oculto
 quieto True
+audio con la app quieta [[true,0,64000,4290,""],[true,3,64000,4262,""],[true,6,64000,4221,""]]
+registro de la app [01:27:33] audio nativo: 44100 Hz, 1 canal(es), audio/mp4a-latm, inicio 0:00.0 · lector de Android || [01:27:33] audio: lector nativo de Android
 botón Guardar en otra carpeta…
 empieza en ['Elige dónde guardar', 'Almacenamiento del celular  ›  .privado', 'No hay carpetas aquí. Puedes guardar en esta.']
 toast Subtítulos guardados en .privado
 total 376
--rw-rw---- 1 u0_a191 media_rw      5 2026-12-30 01:11 nota.txt
--rw-rw---- 1 u0_a191 media_rw 209808 2026-12-30 01:09 otra.ts
--rw-rw---- 1 u0_a191 media_rw 143365 2026-12-30 01:09 peli oculta.mp4
--rw-rw---- 1 u0_a191 media_rw     52 2026-12-30 01:12 peli oculta.srt
+-rw-rw---- 1 u0_a181 media_rw      5 2026-12-30 01:26 nota.txt
+-rw-rw---- 1 u0_a181 media_rw 209808 2026-12-30 01:24 otra.ts
+-rw-rw---- 1 u0_a181 media_rw 143365 2026-12-30 01:24 peli oculta.mp4
+-rw-rw---- 1 u0_a181 media_rw     52 2026-12-30 01:27 peli oculta.srt
 1
 00:00:01,000 --> 00:00:02,000
 Hola señor ñandú
@@ -38,33 +40,34 @@ peli oculta (1).srt
 peli oculta.mp4
 peli oculta.srt
 
-en ['Elige dónde guardar', 'Almacenamiento del celular  ›  .privado  ›  .nueva', 'No hay carpetas aquí. Puedes guardar en esta.']
-peli oculta.srt
+en ['Elige dónde guardar', 'Almacenamiento del celular  ›  .privado  ›  .vnuea', 'No hay carpetas aquí. Puedes guardar en esta.']
 
 subir hasta cancelar: No se guardó en otra carpeta ['Wed, Dec 30', 'Phone']
 == 3 mover un video de la Galería a la carpeta oculta
 en galería content://media/external_primary/video/media/1000000031 exportado.mp4
 
 resultado {"id": "m1", "ok": true, "uri": "content://co.rotulo.app.archivos/almacenamiento/emulated/0/.privado/exportado.mp4", "where": ".privado"}
-origen  destino -rwxrwx--- 1 u0_a191 media_rw 300000 2026-12-30 01:13 exportado.mp4
+origen  destino -rwxrwx--- 1 u0_a181 media_rw 300000 2026-12-30 01:28 exportado.mp4
 
 se puede volver a abrir ok
 == 4 abrir el .ts oculto y la carpeta sin galería
 se entregó directo el preparado: exportado.mp4
 ['Rótulo · Subtítulos automáticos traducidos', 'Rótulo', '.', 'Deshacer', 'Rehacer', 'Exportar', 'R', 'Abre un video para empezar', 'Rótulo escucha el video, crea los subtítulos y los traduce al español. También puedes agregar títulos y stickers.', 'Elegir video', 'Descargar de internet', 'El video se procesa en tu dispositivo; no se sube a ningún servidor.', 'Reproducir', '0:00.0 / 0:12.0']
-recuerda la carpeta ['Elige un video', 'Almacenamiento del celular  ›  .privado', '📁  .nueva', 'Carpeta oculta', '🎬  exportado.mp4', '292 KB · 30 dic 2026', '🎬  otra.ts', '204 KB · 30 dic 2026']
+recuerda la carpeta ['Elige un video', 'Almacenamiento del celular  ›  .privado', '📁  .vnuea', 'Carpeta oculta', '🎬  exportado.mp4', '292 KB · 30 dic 2026', '🎬  otra.ts', '204 KB · 30 dic 2026']
 ts ["otra.ts",12]
 raíz ['Elige un video', 'Almacenamiento del celular', '📁  .privado', 'Carpeta oculta', '📁  Alarms', 'Carpeta', '📁  Android', 'Carpeta', '📁  Audiobooks', 'Carpeta', '📁  DCIM', 'Carpeta', '📁  Documents', 'Carpeta', '📁  Download', 'Carpeta', '📁  Movies', 'Carpeta', 'Cancelar']
 tras cancelar sigue el video otra.ts ['Wed, Dec 30']
 == 5 sin permiso: selector de Android
-permiso MANAGE_EXTERNAL_STORAGE: default; time=+54s316ms ago
+permiso MANAGE_EXTERNAL_STORAGE: default; time=+55s372ms ago
 ['¿Dónde lo guardo?', 'Elegir una carpeta', 'En una carpeta oculta (pide un permiso)']
 selector ['Downloads', 'Files in Downloads', 'Downloads', 'No items', 'mi peli.srt', 'SAVE']
-{"id": "t1", "ok": true, "uri": "content://com.android.providers.downloads.documents/document/16", "where": ""}
-
-{"id": "m2", "ok": true, "uri": "content://com.android.providers.downloads.documents/document/17", "where": ""}
+{"id": "t1", "ok": true, "uri": "content://com.android.providers.downloads.documents/document/12", "where": ""}
+-rw-rw---- 1 u0_a181 media_rw 7 2026-12-30 01:30 /sdcard/Download/mi peli.srt
+hola ñ
+{"id": "m2", "ok": true, "uri": "content://com.android.providers.downloads.documents/document/13", "where": ""}
+-rw-rw---- 1 u0_a181 media_rw 300000 2026-12-30 01:30 /sdcard/Download/exportado2.mp4
 
 cancelar {"id": "t3", "ok": false, "cancelled": true}
-abrir con Android ['Downloads', 'Images', 'Audio', 'Videos', 'Files in Downloads', 'Downloads', 'exportado2.mp4', '300 kB', '1:15\u202fAM', 'mi peli.srt', '7 B', '1:14\u202fAM']
+abrir con Android ['Downloads', 'Images', 'Audio', 'Videos', 'Files in Downloads', 'Downloads', 'exportado2.mp4', '300 kB', '1:30\u202fAM', 'mi peli.srt', '7 B', '1:30\u202fAM']
 errores 
 FIN
