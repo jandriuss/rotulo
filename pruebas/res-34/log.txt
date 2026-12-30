@@ -4,12 +4,58 @@ dialogo ['¿Dónde está el archivo?', 'Galería o archivos', 'Todas las carpeta
 ajustes ['Rótulo', '1.0', 'Allow access to manage all files', 'Allow this app to read, modify and delete all files on this device or any connected storage volumes. If granted, app may access files without your explicit knowledge.', 'All files access']
 interruptores 1
 permiso Uid mode: MANAGE_EXTERNAL_STORAGE: allow
-proceso vivo 3590
+proceso vivo 3570
 explorador ['Elige un video', 'Almacenamiento del celular', '📁  .privado', 'Carpeta oculta', '📁  Alarms', 'Carpeta', '📁  Android', 'Carpeta', '📁  Audiobooks', 'Carpeta', '📁  DCIM', 'Carpeta', '📁  Documents', 'Carpeta', '📁  Download', 'Carpeta', '📁  Movies', 'Carpeta', 'Cancelar']
 dentro ['Elige un video', 'Almacenamiento del celular  ›  .privado', '🎬  otra.ts', '204 KB · 30 dic 2026', '🎬  peli oculta.mp4', '140 KB · 30 dic 2026', 'Cancelar']
 abierto ["peli oculta.mp4",12,143365] tamaño real 143365
 audio nativo [true,"",32000,true]
 == 2 guardar .srt junto al video oculto
-botón no está
-empieza en ['Rótulo · Subtítulos automáticos traducidos', 'Rótulo', '.']
-NO ENCONTRADO ^Guardar aquí$ ['Rótulo · Subtítulos automáticos traducidos', 'Rótulo', '.', 'Deshacer', 'Rehacer', 'Exportar', 'Reproducir', '0:00.0 / 0:12.0', '0, Posición', 'Silenciar vista previa', '🎞 peli oculta.mp4', '💬 Subtítulos (1)', 'Subtítulos', 'Texto', 'Stickers', 'Editar', 'Descargar', 'Subtítulos automáticos', 'Escucha el video, escribe lo que se dice y lo traduce. Se procesa en tu dispositivo; el video no se sube a ningún servidor.', 'Idioma del video', 'Idioma del video', 'Subtítulos en', 'Subtítulos en', 'Precisión', 'Rápida', 'Precisa', 'La primera vez se descargan los modelos de IA: unos 150 MB en «Rápida», unos 350 MB en «Precisa» y el modelo de lenguaje que corrige la traducción, unos 2 GB (aproximado; usa wifi). Después quedan guardados en el dispositivo.', 'Generar de nuevo', 'Para que el teléfono no detenga el trabajo en segundo plano: ', 'Permitir sin restricciones de batería', '✓ 1 subtítulos en 32 s · idioma detectado: Inglés 43 % · Japonés 6 % · Portugués 6 %.', 'Si el idioma no es el correcto, elígelo arriba y genera de nuevo.', 'Detalles técnicos', 'Mostrar subtítulos en el video', 'Mostrar subtítulos en el video', '▶ Ver con subtítulos', 'Descargar .srt', 'Guardar en otra carpeta…', 'Borrar subtítulos', '«Ver con subtítulos» abre la película en VLC o MX Player con los subtítulos ya cargados. Si no tienes ninguno, instala VLC (gratis) desde Play Store.']
+quieto True
+botón Guardar en otra carpeta…
+empieza en ['Elige dónde guardar', 'Almacenamiento del celular  ›  .privado', 'No hay carpetas aquí. Puedes guardar en esta.']
+toast Subtítulos guardados en .privado
+total 376
+-rw-rw---- 1 u0_a175 media_rw      5 2026-12-30 01:03 nota.txt
+-rw-rw---- 1 u0_a175 media_rw 209808 2026-12-30 01:02 otra.ts
+-rw-rw---- 1 u0_a175 media_rw 143365 2026-12-30 01:02 peli oculta.mp4
+-rw-rw---- 1 u0_a175 media_rw     52 2026-12-30 01:05 peli oculta.srt
+1
+00:00:01,000 --> 00:00:02,000
+Hola señor ñandú
+
+ya existe ['Ya hay un archivo con ese nombre', 'peli oculta.srt\n\nSi lo reemplazas, el anterior se pierde.', 'REEMPLAZAR', 'GUARDAR CON OTRO NOMBRE']
+1
+00:00:01,000 --> 00:00:02,000
+Versión dos
+nota.txt
+otra.ts
+peli oculta.mp4
+peli oculta.srt
+
+nota.txt
+otra.ts
+peli oculta (1).srt
+peli oculta.mp4
+peli oculta.srt
+
+en ['Elige dónde guardar', 'Almacenamiento del celular  ›  .privado  ›  .nueva', 'No hay carpetas aquí. Puedes guardar en esta.']
+peli oculta.srt
+
+subir hasta cancelar: No se guardó en otra carpeta ['Rótulo · Subtítulos automáticos traducidos', 'Rótulo']
+== 3 mover un video de la Galería a la carpeta oculta
+en galería content://media/external_primary/video/media/1000000031 exportado.mp4
+
+resultado {"id": "m1", "ok": true, "uri": "content://co.rotulo.app.archivos/almacenamiento/emulated/0/.privado/exportado.mp4", "where": ".privado"}
+origen  destino -rwxrwx--- 1 u0_a175 media_rw 300000 2026-12-30 01:06 exportado.mp4
+
+se puede volver a abrir ok
+== 4 abrir el .ts oculto y la carpeta sin galería
+se entregó directo el preparado: exportado.mp4
+['Rótulo · Subtítulos automáticos traducidos', 'Rótulo', '.', 'Deshacer', 'Rehacer', 'Exportar', 'R', 'Abre un video para empezar', 'Rótulo escucha el video, crea los subtítulos y los traduce al español. También puedes agregar títulos y stickers.', 'Elegir video', 'Descargar de internet', 'El video se procesa en tu dispositivo; no se sube a ningún servidor.', 'Reproducir', '0:00.0 / 0:12.0']
+recuerda la carpeta ['Elige un video', 'Almacenamiento del celular  ›  .privado', '📁  .nueva', 'Carpeta oculta', '🎬  exportado.mp4', '292 KB · 30 dic 2026', '🎬  otra.ts', '204 KB · 30 dic 2026']
+ts ["otra.ts",12]
+raíz ['Elige un video', 'Almacenamiento del celular', '📁  .privado', 'Carpeta oculta', '📁  Alarms', 'Carpeta', '📁  Android', 'Carpeta', '📁  Audiobooks', 'Carpeta', '📁  DCIM', 'Carpeta', '📁  Documents', 'Carpeta', '📁  Download', 'Carpeta', '📁  Movies', 'Carpeta', 'Cancelar']
+tras cancelar sigue el video otra.ts ['Wed, Dec 30']
+== 5 sin permiso: selector de Android
+['Elige dónde guardar', 'Almacenamiento del celular  ›  .privado', '📁  .nueva', 'Carpeta oculta', 'Cancelar', 'Nueva carpeta', 'Guardar aquí']
+NO ENCONTRADO ^Elegir una carpeta$ ['Elige dónde guardar', 'Almacenamiento del celular  ›  .privado', '📁  .nueva', 'Carpeta oculta', 'Cancelar', 'Nueva carpeta', 'Guardar aquí']
