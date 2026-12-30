@@ -115,6 +115,19 @@ class RotuloBridge(first: MainActivity) {
         }
     } catch (_: Exception) { "" }
 
+    /** Guarda un .srt en la carpeta que elija la persona. La respuesta llega a window.__saved. */
+    @JavascriptInterface
+    fun saveTextAs(id: String, name: String, content: String) =
+        activity.saveAs(Saver.Job(id, safeName(name), "application/x-subrip", content, null))
+
+    /** Mueve a otra carpeta un video que Rótulo ya guardó en la Galería. */
+    @JavascriptInterface
+    fun moveAs(id: String, uriStr: String): Boolean = try {
+        val u = Uri.parse(uriStr); val cr = activity.contentResolver
+        val name = cr.query(u, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+        if (name == null) false else { activity.saveAs(Saver.Job(id, name, cr.getType(u) ?: "video/mp4", null, u)); true }
+    } catch (_: Exception) { false }
+
     /** Por qué se cerró la app las últimas veces (JSON); `since` = milisegundos de la última consulta. */
     @JavascriptInterface fun exitInfo(since: String): String = CrashInfo.take(activity, since.toLongOrNull() ?: 0L)
     @JavascriptInterface fun logAppend(line: String) = CrashInfo.logAppend(activity, line)

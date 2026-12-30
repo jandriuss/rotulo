@@ -60,6 +60,7 @@ android {
 dependencies {
     implementation("androidx.activity:activity-ktx:1.9.0")
     implementation("androidx.webkit:webkit:1.11.0")
+    implementation("androidx.core:core-ktx:1.13.1")          // FileProvider: entregar el archivo elegido en el explorador
     // yt-dlp + Python + FFmpeg nativos (la misma base de Seal)
     implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
