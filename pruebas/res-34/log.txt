@@ -4,7 +4,7 @@ dialogo ['¿Dónde está el archivo?', 'Galería o archivos', 'Todas las carpeta
 ajustes ['Rótulo', '1.0', 'Allow access to manage all files', 'Allow this app to read, modify and delete all files on this device or any connected storage volumes. If granted, app may access files without your explicit knowledge.', 'All files access']
 interruptores 1
 permiso Uid mode: MANAGE_EXTERNAL_STORAGE: allow
-proceso vivo 3570
+proceso vivo 3506
 explorador ['Elige un video', 'Almacenamiento del celular', '📁  .privado', 'Carpeta oculta', '📁  Alarms', 'Carpeta', '📁  Android', 'Carpeta', '📁  Audiobooks', 'Carpeta', '📁  DCIM', 'Carpeta', '📁  Documents', 'Carpeta', '📁  Download', 'Carpeta', '📁  Movies', 'Carpeta', 'Cancelar']
 dentro ['Elige un video', 'Almacenamiento del celular  ›  .privado', '🎬  otra.ts', '204 KB · 30 dic 2026', '🎬  peli oculta.mp4', '140 KB · 30 dic 2026', 'Cancelar']
 abierto ["peli oculta.mp4",12,143365] tamaño real 143365
@@ -15,10 +15,10 @@ botón Guardar en otra carpeta…
 empieza en ['Elige dónde guardar', 'Almacenamiento del celular  ›  .privado', 'No hay carpetas aquí. Puedes guardar en esta.']
 toast Subtítulos guardados en .privado
 total 376
--rw-rw---- 1 u0_a175 media_rw      5 2026-12-30 01:03 nota.txt
--rw-rw---- 1 u0_a175 media_rw 209808 2026-12-30 01:02 otra.ts
--rw-rw---- 1 u0_a175 media_rw 143365 2026-12-30 01:02 peli oculta.mp4
--rw-rw---- 1 u0_a175 media_rw     52 2026-12-30 01:05 peli oculta.srt
+-rw-rw---- 1 u0_a191 media_rw      5 2026-12-30 01:11 nota.txt
+-rw-rw---- 1 u0_a191 media_rw 209808 2026-12-30 01:09 otra.ts
+-rw-rw---- 1 u0_a191 media_rw 143365 2026-12-30 01:09 peli oculta.mp4
+-rw-rw---- 1 u0_a191 media_rw     52 2026-12-30 01:12 peli oculta.srt
 1
 00:00:01,000 --> 00:00:02,000
 Hola señor ñandú
@@ -41,12 +41,12 @@ peli oculta.srt
 en ['Elige dónde guardar', 'Almacenamiento del celular  ›  .privado  ›  .nueva', 'No hay carpetas aquí. Puedes guardar en esta.']
 peli oculta.srt
 
-subir hasta cancelar: No se guardó en otra carpeta ['Rótulo · Subtítulos automáticos traducidos', 'Rótulo']
+subir hasta cancelar: No se guardó en otra carpeta ['Wed, Dec 30', 'Phone']
 == 3 mover un video de la Galería a la carpeta oculta
 en galería content://media/external_primary/video/media/1000000031 exportado.mp4
 
 resultado {"id": "m1", "ok": true, "uri": "content://co.rotulo.app.archivos/almacenamiento/emulated/0/.privado/exportado.mp4", "where": ".privado"}
-origen  destino -rwxrwx--- 1 u0_a175 media_rw 300000 2026-12-30 01:06 exportado.mp4
+origen  destino -rwxrwx--- 1 u0_a191 media_rw 300000 2026-12-30 01:13 exportado.mp4
 
 se puede volver a abrir ok
 == 4 abrir el .ts oculto y la carpeta sin galería
@@ -57,5 +57,14 @@ ts ["otra.ts",12]
 raíz ['Elige un video', 'Almacenamiento del celular', '📁  .privado', 'Carpeta oculta', '📁  Alarms', 'Carpeta', '📁  Android', 'Carpeta', '📁  Audiobooks', 'Carpeta', '📁  DCIM', 'Carpeta', '📁  Documents', 'Carpeta', '📁  Download', 'Carpeta', '📁  Movies', 'Carpeta', 'Cancelar']
 tras cancelar sigue el video otra.ts ['Wed, Dec 30']
 == 5 sin permiso: selector de Android
-['Elige dónde guardar', 'Almacenamiento del celular  ›  .privado', '📁  .nueva', 'Carpeta oculta', 'Cancelar', 'Nueva carpeta', 'Guardar aquí']
-NO ENCONTRADO ^Elegir una carpeta$ ['Elige dónde guardar', 'Almacenamiento del celular  ›  .privado', '📁  .nueva', 'Carpeta oculta', 'Cancelar', 'Nueva carpeta', 'Guardar aquí']
+permiso MANAGE_EXTERNAL_STORAGE: default; time=+54s316ms ago
+['¿Dónde lo guardo?', 'Elegir una carpeta', 'En una carpeta oculta (pide un permiso)']
+selector ['Downloads', 'Files in Downloads', 'Downloads', 'No items', 'mi peli.srt', 'SAVE']
+{"id": "t1", "ok": true, "uri": "content://com.android.providers.downloads.documents/document/16", "where": ""}
+
+{"id": "m2", "ok": true, "uri": "content://com.android.providers.downloads.documents/document/17", "where": ""}
+
+cancelar {"id": "t3", "ok": false, "cancelled": true}
+abrir con Android ['Downloads', 'Images', 'Audio', 'Videos', 'Files in Downloads', 'Downloads', 'exportado2.mp4', '300 kB', '1:15\u202fAM', 'mi peli.srt', '7 B', '1:14\u202fAM']
+errores 
+FIN
