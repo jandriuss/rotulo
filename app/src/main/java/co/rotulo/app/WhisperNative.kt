@@ -115,7 +115,7 @@ object WhisperNative {
             ctxModel = name
             c.pushJs("__wEvt", JSONObject().put("type", "log").put("msg", "voz nativa: modelo $name cargado en ${System.currentTimeMillis() - t} ms · $useThreads hilos · $libName").toString())
         }
-        if (name == "turbo" && !vadReady) vadReady = try {
+        if (!vadReady) vadReady = try {
             val v = File(c.filesDir, "silero-vad.bin")
             if (v.length() == 0L) c.assets.open("silero-vad.bin").use { i -> v.outputStream().use { o -> i.copyTo(o) } }
             nVadInit(v.absolutePath)
@@ -179,7 +179,7 @@ object WhisperNative {
     fun asr(c: MainActivity, id: Int, b64: String, lang: String, translate: Boolean, prompt: String?, beam: Int) = run(c, id) {
         if (ctx == 0L) throw IllegalStateException("modelo no cargado")
         val t = System.currentTimeMillis()
-        val raw = String(nTranscribe(ctx, pcm(b64), lang, translate, prompt, useThreads, beam, ctxModel == "turbo" && vadReady), Charsets.UTF_8)
+        val raw = String(nTranscribe(ctx, pcm(b64), lang, translate, prompt, useThreads, beam, vadReady), Charsets.UTF_8)
         JSONObject().put("type", "asr").put("res", JSONObject(raw)).put("ms", System.currentTimeMillis() - t)
     }
 

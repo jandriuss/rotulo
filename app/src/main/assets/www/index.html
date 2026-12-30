@@ -373,11 +373,11 @@ const store={
   load(){try{return localStorage.getItem(this.key())}catch(e){return null}},
   clear(){try{localStorage.removeItem(this.key())}catch(e){}}
 };
-function serialize(){return JSON.stringify({items:S.items,subs:S.subs,subStyle:S.subStyle,subOn:S.subOn,lang:S.lang||undefined},(k,v)=>k.startsWith('_')?undefined:v)}
+function serialize(){return JSON.stringify({items:S.items,subs:S.subs,subStyle:S.subStyle,subOn:S.subOn,lang:S.lang||undefined,vq:S.vq},(k,v)=>k.startsWith('_')?undefined:v)}
 function applySnap(str){
   const o=JSON.parse(str);
   if(Array.isArray(o)){S.items=o;return}
-  S.items=o.items||[]; S.subs=o.subs||[]; if(o.subStyle)S.subStyle=o.subStyle; S.subOn=o.subOn!==false; if(o.lang)S.lang=o.lang;
+  S.items=o.items||[]; S.subs=o.subs||[]; if(o.subStyle)S.subStyle=o.subStyle; S.subOn=o.subOn!==false; if(o.lang)S.lang=o.lang; S.vq=o.vq;
   S.subs=fixPipes(S.subs);
 }
 
@@ -642,7 +642,7 @@ function loadFile(f){
   if(S.imp.running){stopImprove();glog('se pausa la mejora para abrir otra película')}
   if(S.sync.running)S.sync.running=false;
   if(S.cmp){if(S.cmp.running&&A())andr('lCancel');S.cmp.running=false;S.cmp=null}
-  S.lang=null;
+  S.lang=null; S.vq=undefined;
   {const q=lsGet('rotulo:q');if(['base','small','max'].includes(q))S.genOpts.q=q}   // la última precisión elegida vale también para la próxima película
   cancelConvert(true);
   if(S.url)URL.revokeObjectURL(S.url);
@@ -1781,15 +1781,20 @@ function f32ToB64(a){
   const u8=new Uint8Array(i16.buffer);let str='';for(let i=0;i<u8.length;i+=0x8000)str+=String.fromCharCode.apply(null,u8.subarray(i,i+0x8000));
   return btoa(str);
 }
+/* Volumen mínimo para escuchar un tramo. Con el detector de voz decide él (se le puede hablar muy bajito); sin él, lo que
+   suena tan bajo casi siempre es ruido y el modelo inventaría texto. */
+const minRms=()=>wUsable()&&W.vad!==false?0.00005:0.003;
 async function wEnsure(model){
   let name=/turbo/.test(model)?(W.noTurbo?'small':'turbo'):/small/.test(model)?'small':'base';
   if(W.model===name)return;
   glog(`voz nativa: preparando el modelo ${name} (${W.info.threads} hilos de ${W.info.cores} núcleos)`);
-  try{await wCall('wPrepare',name)}
+  let pr=null;
+  try{pr=await wCall('wPrepare',name)}
   catch(e){
     if(name!=='turbo'||/cancelado|detenido|descargar/.test(e.message))throw e;
-    glog('el modelo de voz grande no se pudo abrir ('+e.message+'): se sigue con el de «Precisa»');W.noTurbo=true;name='small';await wCall('wPrepare',name);
+    glog('el modelo de voz grande no se pudo abrir ('+e.message+'): se sigue con el de «Precisa»');W.noTurbo=true;name='small';pr=await wCall('wPrepare',name);
   }
+  W.vad=!!(pr&&pr.vad);
   W.model=name; if(name==='turbo')lsSet('rotulo:busy','turbo');
 }
 async function nativeAi(msg){
@@ -1802,7 +1807,7 @@ async function nativeAi(msg){
   if(!res.ok)throw new Error('voz nativa: '+(res.error||'falló'));
   // p = qué tan seguro está el detector de voz de que ahí habla alguien: el texto «escuchado» donde no hay voz es inventado
   const all=res.segs||[], good=all.filter(x=>x.p==null||x.p>=0.15||(res.sp||0)>=0.6);
-  if(good.length<all.length)glog('se descartó texto donde no hay voz: '+all.filter(x=>!good.includes(x)).map(x=>x.text).join(' / ').slice(0,120));
+  if(good.length<all.length)glog(`se descartó texto donde no hay voz (${(res.sp||0).toFixed(1)} s con voz en el tramo): `+all.filter(x=>!good.includes(x)).map(x=>x.text+(x.c!=null?` [${Math.round(x.c*100)} %]`:'')).join(' / ').slice(0,160));
   const chunks=good.map(x=>({timestamp:[x.t0,x.t1],text:x.text}));
   const text=chunks.map(c=>c.text).join(' ').trim();
   W.prompt=text?text.slice(-200):'';   // contexto para la siguiente parte: frases más coherentes
@@ -1890,7 +1895,7 @@ class NativeSource{              // App Android: MediaExtractor + MediaCodec, po
     const j=await r.json(); if(!j.ok)throw new Error(j.error||'no se pudo leer el audio');
     if(j.note)glog('audio: '+j.note);
     this.ended='';
-    glog(`audio nativo: ${j.rate} Hz, ${j.channels} canal(es), ${j.mime||''}, inicio ${fmt(j.startSec)}${j.reader?' · '+j.reader:''}`);
+    if(!this.quiet)glog(`audio nativo: ${j.rate} Hz, ${j.channels} canal(es), ${j.mime||''}, inicio ${fmt(j.startSec)}${j.reader?' · '+j.reader:''}`);
     this.t=j.startSec??startSec; return this.t;
   }
   async read(n,retry){
@@ -2319,22 +2324,25 @@ const IMP_BLOCK=10, HY_BLOCK=6, IMP_CTX_BEFORE=4, IMP_CTX_AFTER=3;
 function impUsable(){if(!A())return false;const i=wInfo();return !!(i&&i.available)}
 function impAuto(){try{return localStorage.getItem('rotulo:impauto')!=='0'}catch(e){return true}}
 function impWanted(){return !S.noAuto&&impUsable()&&S.subs.some(c=>c.orig&&!c.imp&&(c.nt||impAuto()))}   // lo que falta traducir siempre se traduce
-const ntLeft=()=>S.subs.filter(c=>c.nt).length;
+const ntLeft=()=>S.subs.filter(c=>c.nt&&!c.alt).length;       // «alt»: se está volviendo a traducir y conserva la versión anterior
 function impCounts(){const all=S.subs.filter(c=>c.orig);return {total:all.length,done:all.filter(c=>c.imp).length}}
 function renderImp(){
   if(!impUsable()||!S.subs.some(c=>c.orig))return '';
   const st=S.imp, k=impCounts(), left=ntLeft(), direct=S.subs.some(c=>c.nt||c.dt), failed=S.subs.filter(c=>c.nt&&c.imp).length;
+  const re=S.subs.filter(c=>c.nt&&c.alt&&!c.imp).length, trUse=(S.subs.find(c=>c.nt&&c.to)||{}).to||(S.subs.some(c=>c.dt)?trNow():trFor(S.lang));
   let h=direct?`<div class="sect"><h4>Paso 2 de 2 · Traducir al español</h4>
-    <p class="note">Un modelo en tu celular lee lo que se dijo en el idioma original, con las frases de antes y de después, y lo traduce directo al español por el sentido, sin internet ni filtros. Traductor: <b>${TR_NAME[trFor(S.lang)]}</b>. La primera vez se descarga (${trFor(S.lang)==='hy'?'1,1':'2'} GB, mejor con wifi).</p>`
+    <p class="note">Un modelo en tu celular lee lo que se dijo en el idioma original, con las frases de antes y de después, y lo traduce directo al español por el sentido, sin internet ni filtros. Traductor: <b>${TR_NAME[trUse]}</b>. La primera vez se descarga (${trUse==='hy'?'1,1':'2'} GB, mejor con wifi).</p>`
   :`<div class="sect"><h4>Mejorar la traducción (darle sentido)</h4>
     <p class="note">Un modelo de lenguaje en tu celular relee los subtítulos ya hechos, junto con las frases de antes y de después, y reescribe cada línea en español natural. No usa internet ni filtros. La primera vez descarga unos 2 GB (mejor con wifi). Tarda bastante: puedes ver la película con los subtítulos actuales mientras tanto.</p>`;
-  if(st.running)h+=`<div class="gen-run"><div class="stage" id="impMsg">${esc(st.msg||'')}</div><div class="bar"><div id="impBar" style="width:${k.total?Math.round(k.done/k.total*100):0}%"></div></div><div class="dl" id="genDl"></div><button class="btn sm" data-sa="impstop" style="margin-top:8px">Pausar</button></div>`;
+  if(st.running)h+=`<div class="gen-run"><div class="stage" id="impMsg">${esc(st.msg||'')}</div><div class="bar"><div id="impBar" style="width:${st.p!=null?Math.round(st.p*100):k.total?Math.round(k.done/k.total*100):0}%"></div></div><div class="dl" id="genDl"></div><button class="btn sm" data-sa="impstop" style="margin-top:8px">Pausar</button></div>`;
   else{
     if(st.err)h+=`<div class="err">${esc(st.err)}</div>`;
     if(direct){
-      h+=k.done<k.total?`<div class="warn">Faltan ${k.total-k.done} de ${k.total} frases por traducir: todavía están en el idioma original.</div>`:`<p class="note">✓ ${k.total-failed} frases traducidas directo del idioma original.${failed?` ${failed} no se pudieron traducir y quedaron en el idioma original.`:''}</p>`;
+      h+=re?`<div class="warn">Faltan ${k.total-k.done} de ${k.total} frases por volver a traducir. Mientras tanto conservan la traducción anterior.</div>`:k.done<k.total?`<div class="warn">Faltan ${k.total-k.done} de ${k.total} frases por traducir: todavía están en el idioma original.</div>`:`<p class="note">✓ ${k.total-failed} frases traducidas directo del idioma original.${failed?` ${failed} no se pudieron traducir y quedaron en el idioma original.`:''}</p>`;
       if(k.done<k.total)h+=`<button class="btn primary" data-sa="imp" style="margin-top:8px">${k.done?'Continuar traducción':'Traducir al español'}</button> `;
       else if(failed)h+=`<button class="btn sm" data-sa="ntretry">Reintentar las que faltan (${failed})</button> `;
+      if(re)h+=`<button class="btn" data-sa="trv-${trUse==='hy'?'qwen':'hy'}" style="margin-top:8px">Dejar la traducción anterior</button>`;
+      else if(k.done>=k.total)h+=renderMore();
     }else{
       h+=`<p class="note">${k.done?`Mejoradas ${k.done} de ${k.total} líneas.`:`${k.total} líneas por mejorar.`}</p>`;
       if(k.done<k.total)h+=`<button class="btn primary" data-sa="imp">${k.done?'Continuar mejora':'Mejorar traducción'}</button> `;
@@ -2344,7 +2352,22 @@ function renderImp(){
   if(!direct)h+=`<label class="switch" style="margin-top:8px"><span>Mejorar automáticamente al terminar los subtítulos</span><input type="checkbox" data-sa="impauto" ${impAuto()?'checked':''}></label>`;
   return h+'</div>';
 }
-function impMsg(m){S.imp.msg=m;const el=$('#impMsg');if(el)el.textContent=m;const k=impCounts(),b=$('#impBar');if(b&&k.total)b.style.width=Math.round(k.done/k.total*100)+'%'}
+/* Con la película ya traducida: el otro traductor y la búsqueda de diálogo, sin repetir el paso 1 */
+function renderMore(){
+  let h='';const cur=trNow(),oth=cur==='hy'?'qwen':'hy',both=S.subs.some(c=>c.alt&&c.alt[oth]!=null);
+  if(S.vq!=='ok'&&S.file&&S.lang&&S.lang!=='auto'){
+    const g=subGaps(typeof S.vq==='number'?S.vq:0),m=Math.round(g.reduce((n,[a,b])=>n+b-a,0)/60);
+    if(m)h+=`<div style="border-top:1px solid var(--line);margin-top:12px;padding-top:10px"><b>Buscar diálogo en voz baja</b><p class="note">Esta película se hizo con una versión que se saltaba los tramos con volumen muy bajo. Esto escucha solo los huecos de más de ${GAP_MIN} segundos sin subtítulos (${m} min en total) y traduce lo que encuentre. No toca lo que ya tienes.</p><button class="btn sm" data-sa="fill">${typeof S.vq==='number'?'Continuar la búsqueda':'Buscar diálogo que faltó'}</button></div>`;
+  }
+  if(HY_LANG[S.lang]){
+    h+=`<div style="border-top:1px solid var(--line);margin-top:12px;padding-top:10px">`;
+    if(both)h+=`<b>Versión de la traducción</b><p class="note">Están guardadas las dos. Cambia entre ellas y quédate con la que se entienda mejor.</p><div class="row"><button class="btn sm ${cur==='qwen'?'primary':''}" data-sa="trv-qwen">Traductor general</button><button class="btn sm ${cur==='hy'?'primary':''}" data-sa="trv-hy">Traductor especializado</button></div>`;
+    else h+=`<b>Traducir otra vez con el traductor ${oth==='hy'?'especializado':'general'}</b><p class="note">Usa lo que ya se escuchó: no repite el paso 1, que es el más largo. ${oth==='hy'?`Es un modelo hecho solo para traducir (Hy-MT2, de Tencent). ${(wInfo()||{}).hy?'Ya está descargado.':'Descarga 1,1 GB la primera vez.'} `:''}La traducción actual se guarda y puedes volver a ella.</p><button class="btn sm" data-sa="retr">Traducir otra vez</button>`;
+    h+='</div>';
+  }
+  return h;
+}
+function impMsg(m){S.imp.msg=m;const el=$('#impMsg');if(el)el.textContent=m;const k=impCounts(),b=$('#impBar');if(b&&(k.total||S.imp.p!=null))b.style.width=Math.round((S.imp.p!=null?S.imp.p:k.done/k.total)*100)+'%'}
 function impPrompt(lang,before,block,after){
   const L=langName(lang||'').toLowerCase()||'otro idioma';
   const sys=`Eres un traductor y subtitulador profesional. Te paso subtítulos de una película hablada en ${L}. Cada línea trae lo que se dijo (en el idioma original o traducido al inglés por una máquina, a veces con errores) y una traducción automática al español que suele ser literal o torpe. Reescribe cada línea en español latinoamericano natural, como lo diría de verdad esa persona en esa escena, usando las líneas de antes y de después para entender el sentido. Corrige errores evidentes de la máquina. No resumas, no censures ni suavices lo que se dice, no agregues explicaciones ni notas. Responde solo con las líneas numeradas, una por cada línea, en el formato «N. texto».`;
@@ -2409,19 +2432,21 @@ function ntOk(t,c){
 /* Traduce un bloque. Si faltan líneas se vuelven a pedir en grupos de 4 y luego una por una, para no perder ninguna */
 async function ntBlock(lang,list,i,n,tr='qwen'){
   let ms=0,asks=0; const ctx=(a,b)=>[list.slice(Math.max(0,a-IMP_CTX_BEFORE-1),a).filter(c=>!c.nt),list.slice(b+1,b+1+IMP_CTX_AFTER)];
-  const ask=async idx=>{
+  let raw='';
+  const put=(c,t)=>{c.text=t;delete c.nt;delete c.to;c.dt=1;c.imp=true;if(tr==='hy')c.w='hy';else delete c.w;if(c.alt)c.alt[tr]=t};
+  const ask=async(idx,bare)=>{
     if(!idx.length)return;
     if(S.impStop)throw new Error('cancelado');
-    const b=idx.map(j=>list[j]),[bf,af]=ctx(idx[0],idx[idx.length-1]);
-    const r=await wCall('lGenerate',(tr==='hy'?hyPrompt:ntPrompt)(lang,bf,b,af),Math.min(1200,60+b.length*70)); ms+=r.ms||0; asks++;
+    const b=idx.map(j=>list[j]),[bf,af]=bare?[[],[]]:ctx(idx[0],idx[idx.length-1]);
+    const r=await wCall('lGenerate',(tr==='hy'?hyPrompt:ntPrompt)(lang,bf,b,af),Math.min(1200,60+b.length*70)); ms+=r.ms||0; asks++; raw=String(r.text);
     const p=impParse(r.text,b.length);
     // Hy-MT2 a veces repite los títulos del pedido antes de la traducción: sin número, vale la última línea que no sea un título
     const free=String(r.text).split('\n').filter(x=>x.trim()&&!(tr==='hy'&&/^\s*[\[【]|=>|[:：]\s*$/.test(x)));
     if(b.length===1&&!p[0])p[0]=cleanText((tr==='hy'?free[free.length-1]:free[0])||'').replace(/^["«“]|["»”]$/g,'');
-    b.forEach((c,k)=>{const t=p[k]&&dedupeLoops(p[k]);if(ntOk(t,c)){c.text=t;delete c.nt;c.dt=1;c.imp=true}});
+    b.forEach((c,k)=>{const t=p[k]&&dedupeLoops(p[k]);if(ntOk(t,c))put(c,t)});
   };
   const all=[];for(let j=i;j<Math.min(list.length,i+n);j++)if(list[j].nt)all.push(j);
-  all.forEach(j=>{const c=list[j],t=interj(lang,c.orig);if(t){c.text=t;delete c.nt;c.dt=1;c.imp=true}});
+  all.forEach(j=>{const c=list[j],t=interj(lang,c.orig);if(t)put(c,t)});
   const todo=all.filter(j=>list[j].nt);
   await ask(todo);
   let miss=todo.filter(j=>list[j].nt);
@@ -2431,10 +2456,89 @@ async function ntBlock(lang,list,i,n,tr='qwen'){
     for(const j of miss)await ask([j]);
     miss=miss.filter(j=>list[j].nt);
   }
-  miss.forEach(j=>list[j].imp=true);          // queda en el idioma original; se puede reintentar al final
+  for(const j of miss){                       // último intento: sola y sin contexto (repetir el mismo pedido daría lo mismo)
+    await ask([j],true);
+    if(list[j].nt)glog(`no se pudo traducir «${list[j].orig.slice(0,60)}» · respondió: «${raw.trim().slice(0,80)}»`);
+  }
+  miss=miss.filter(j=>list[j].nt);
+  // queda en el idioma original y se puede reintentar al final; si ya tenía otra traducción, la conserva
+  miss.forEach(j=>{const c=list[j];c.imp=true;if(c.alt){delete c.nt;delete c.to;c.dt=1}});
   return {ms,asks,miss:miss.length,n:all.length};
 }
-function stopImprove(){S.impStop=true;andr('lCancel');W.pending.forEach(p=>p.rej(new Error('cancelado')));W.pending.clear()}
+function stopImprove(){S.impStop=true;andr(S.imp.fill?'wCancel':'lCancel');W.pending.forEach(p=>p.rej(new Error('cancelado')));W.pending.clear()}
+/* --- Volver a traducir con el otro traductor, sin volver a escuchar. Se guardan las dos versiones --- */
+const trNow=()=>S.subs.some(c=>c.w==='hy')?'hy':'qwen';
+function ctJoin(list){
+  const out=[];
+  for(const c of list){const p=out[out.length-1];if(c.ct&&!c.orig&&p&&p.orig){p.text+=' '+c.text;p.end=c.end;continue}out.push(Object.assign({},c))}
+  return out;
+}
+function setVersion(to){          // muestra la versión «to» donde exista; lo pendiente se cancela
+  const l=ctJoin(S.subs);
+  l.forEach(c=>{if(!c.orig||!c.alt)return;if(!c.nt)c.alt[c.w||'qwen']=c.text;
+    const has=c.alt[to]!=null;c.text=has?c.alt[to]:c.text;if(has){if(to==='hy')c.w='hy';else delete c.w}
+    delete c.nt;delete c.to;c.dt=1;c.imp=true});
+  S.subs=impSplit(l);fixOverlaps(S.subs);commit();refreshAll();
+}
+function retranslate(to){
+  if(S.imp.running||S.gen.running||S.sync.running||(S.cmp&&S.cmp.running)){toast('Espera a que termine lo que está en curso');return}
+  const l=ctJoin(S.subs);
+  if(l.some(c=>c.alt&&c.alt[to]!=null)&&!l.some(c=>c.orig&&c.dt&&!(c.alt&&c.alt[to]!=null))){setVersion(to);toast('Traductor '+TR_NAME[to]);return}
+  l.forEach(c=>{if(!c.orig||!c.dt)return;c.alt=Object.assign({},c.alt,{[c.w||'qwen']:c.text});
+    if(c.alt[to]!=null){c.text=c.alt[to];if(to==='hy')c.w='hy';else delete c.w;return}
+    c.nt=1;c.to=to;delete c.imp;delete c.dt});
+  glog('se vuelve a traducir con el traductor '+TR_NAME[to]+' (sin volver a escuchar)');
+  S.subs=l;store.save();improveSubs();
+}
+/* --- Buscar diálogo en los huecos: hasta la build-46 los tramos con volumen muy bajo se saltaban sin escucharlos --- */
+const GAP_MIN=15;
+function subGaps(from=0){
+  const g=[];let t=0;
+  for(const c of [...S.subs].sort((a,b)=>a.start-b.start)){if(c.start-t>=GAP_MIN)g.push([t,c.start]);t=Math.max(t,c.end)}
+  if(S.dur-t>=GAP_MIN)g.push([t,S.dur]);
+  return g.map(([a,b])=>[Math.max(a,from),b]).filter(([a,b])=>b-a>=2);
+}
+async function fillGaps(){
+  if(!S.file||S.imp.running||S.gen.running||S.sync.running||(S.cmp&&S.cmp.running)){toast('Espera a que termine lo que está en curso');return}
+  const lang=S.lang,film=store.key();if(!lang||lang==='auto')return;
+  const from=typeof S.vq==='number'?S.vq:0,gaps=subGaps(from),total=gaps.reduce((n,[a,b])=>n+b-a,0);
+  S.impStop=false;S.imp={running:true,fill:true,p:0,msg:'Preparando el modelo de voz…',t0:performance.now(),n0:0};renderSubsTab();
+  W.off=false;W.info=null;W.model=null;W.prompt='';W.noTurbo=!!lsGet('rotulo:noTurbo');W.timed=3;
+  restartJsWorker('cancelado');
+  glog(`===== buscar diálogo en ${gaps.length} huecos sin subtítulos (${Math.round(total/60)} min en total) =====`);andr('workStart','Buscando diálogo en voz baja en '+S.name);
+  let src=null,done=0,add=0,heard=0;
+  const check=()=>{if(S.impStop||store.key()!==film)throw new Error('cancelado')};
+  try{
+    src=(await openAudio(gaps.length?gaps[0][0]:0)).src;src.quiet=true;
+    for(const [a,b] of gaps){
+      check();const t0=await src.seek(a);W.prompt='';
+      const lim={left:Math.round((b-t0)*SR),async read(n){n=Math.min(n,this.left);if(n<SR*0.3)return new Float32Array(0);const x=(await src.read(n)).slice(0,n);this.left-=x.length;return x}};
+      const win=new Windower(lim,t0,20);
+      for(let w;(w=await win.next());){
+        check();const wd=w.audio.length/SR;
+        const el=(performance.now()-S.imp.t0)/60000,p=done/Math.max(1,total);S.imp.p=p;
+        impMsg(`Buscando diálogo en los tramos sin subtítulos: ${fmt(w.start).replace(/\.\d$/,'')} · ${add} frases nuevas${p>0.05?` · faltan unos ${Math.max(1,Math.round(el/p*(1-p)))} min`:''}…`);
+        if(wd>=0.5&&rms(w.audio)>minRms()){
+          const mask=speechMask(envelope(w.audio)),r=await aiCall({type:'asr',model:TURBO,task:'transcribe',language:lang,audio:w.audio});
+          check();if(!r.skip)heard++;
+          const cues=groupSentences(alignCues(chunksToCues(r,w.start,wd),mask,w.start),/^(ja|zh|th)$/.test(lang)).filter(c=>c.start<b-0.1&&c.end>a);
+          for(const c of cues){S.subs.push({id:uid(),start:+Math.max(a,c.start).toFixed(2),end:+Math.max(c.start+0.3,Math.min(b,c.end)).toFixed(2),text:c.text,orig:c.text,nt:1,sy:1});add++}
+          if(cues.length){S.subs.sort((x,y)=>x.start-y.start);glog(`hueco ${fmt(w.start)}: ${cues.length} frases · ${cues.map(c=>c.text).join(' / ').slice(0,80)}`)}
+        }
+        done+=wd;S.vq=w.start+wd;store.save();andr('workUpdate',`Buscando diálogo · ${add} frases nuevas`,Math.round(done/Math.max(1,total)*100));
+      }
+    }
+    S.vq='ok';fixOverlaps(S.subs);S.imp={running:false};
+    glog(`huecos revisados: ${add} frases nuevas (con voz: ${heard} tramos)`);toast(add?`Se encontraron ${add} frases más. Ahora se traducen`:'No había más diálogo en esos tramos');
+    andr('workEnd',add?`${add} frases nuevas`:'No había más diálogo',!add);commit();refreshAll();
+  }catch(e){
+    const stop=/cancelado|detenido/.test(e.message);S.imp={running:false,err:stop?null:'No se pudo revisar: '+e.message+'. Lo encontrado se conserva.'};
+    glog('búsqueda de diálogo '+(stop?'en pausa':'falló: '+e.message));
+    if(store.key()===film){fixOverlaps(S.subs);store.save();commit()}refreshAll();andr('workEnd','Búsqueda de diálogo '+(stop?'en pausa':'detenida'),false);
+    return;
+  }finally{lsDel('rotulo:busy');W.model=null;try{src&&src.close()}catch(_){}}
+  if(add&&store.key()===film)improveSubs();
+}
 /* Una frase larga se muestra en 2 o 3 subtítulos seguidos, pero para corregirla se necesita ENTERA: si se corrige solo el
    primero, el modelo escribe ahí toda la frase y los siguientes la repiten. Se unen antes de corregir y se vuelven a partir. */
 function impJoin(list){
@@ -2462,7 +2566,7 @@ function fixPipes(list){
 }
 function impSplit(list){
   return list.flatMap(c=>{
-    if(!c.orig||c.nt||c.text.length<=84)return [c];
+    if(!c.orig||(c.nt&&!c.alt)||c.text.length<=84)return [c];
     return splitLong([c]).map((x,i)=>i===0?Object.assign({},c,{start:+x.start.toFixed(2),end:+x.end.toFixed(2),text:x.text}):{id:uid(),start:+x.start.toFixed(2),end:+x.end.toFixed(2),text:x.text,ct:1,sy:1,imp:c.imp,dt:c.dt});
   });
 }
@@ -2486,18 +2590,18 @@ async function improveSubs(){
   if(S.sync.running)return;
   if(S.cmp&&S.cmp.running){toast('Espera a que termine la comparación (o detenla)');return}
   const film=store.key();
-  S.subs=impJoin(S.subs);
+  S.subs=impJoin(S.subs.some(c=>c.nt&&c.alt)?ctJoin(S.subs):S.subs);
   S.imp={running:true,msg:'Preparando el modelo de lenguaje…',t0:performance.now(),n0:impCounts().done};S.impStop=false;renderSubsTab();
   // Memoria: el traductor de la página y el modelo de voz no se usan aquí
   restartJsWorker('cancelado');W.model=null;
   andr('workStart',(direct?'Traduciendo ':'Mejorando la traducción de ')+S.name);lsSet('rotulo:busy','llm');
   glog(direct?`===== traducción directa ${langName(lang)} → español (modelo de lenguaje) =====`:'===== mejora de la traducción (modelo de lenguaje) =====');setTimeout(()=>{if(S.imp.running)memLog('con el modelo de lenguaje')},40000);
   try{
-    let tr=direct?trFor(lang):'qwen';
+    let tr=direct?((S.subs.find(c=>c.nt&&c.to)||{}).to||(S.subs.some(c=>c.dt)?trNow():trFor(lang))):'qwen';
     if(direct)glog('traductor: '+TR_NAME[tr]);
     try{await wCall('lPrepareModel',tr)}
     catch(e){
-      if(tr==='qwen'||/cancelado|descargar/.test(e.message))throw e;
+      if(tr==='qwen'||/cancelado|descargar/.test(e.message)||S.subs.some(c=>c.nt&&c.alt))throw e;
       glog('el traductor especializado no abrió ('+e.message+'): se sigue con el general');tr='qwen';await wCall('lPrepareModel',tr);
     }
     const list=S.subs.filter(c=>c.orig);
@@ -2512,6 +2616,7 @@ async function improveSubs(){
         const r=await ntBlock(lang,list,i,block.length,tr);
         if(store.key()!==film)throw new Error('cancelado');
         if(i<30||(i/IMP_BLOCK|0)%10===0||r.miss)glog(`traducción: líneas ${i+1}–${i+r.n} en ${(r.ms/1000).toFixed(1)} s${r.asks>1?` (${r.asks} intentos)`:''}${r.miss?` · ${r.miss} sin traducir`:''}`);
+        if(i<20||(i/IMP_BLOCK|0)%10===0)block.slice(0,3).forEach(c=>glog(`   ${String(c.orig).slice(0,50)} → ${c.text.slice(0,70)}`));
         store.save(); andr('workUpdate',`Traduciendo · ${impCounts().done} de ${list.length}`,Math.round(impCounts().done/list.length*100));
         if(S.subOn)draw();
         i=list.findIndex(c=>!c.imp); continue;
@@ -2618,6 +2723,7 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
   video.pause();
   const startSec=prog?prog.cursor:0;
   S.subs=prog?prog.subs:[];
+  if(!prog)S.vq='ok';           // desde la build-47 la voz baja se escucha desde el comienzo
   S.subOn=true;
   S.gen={running:true,msg:'Preparando…',p:startSec/S.dur,t0:performance.now(),startSec,cursor:startSec,lang:prog?prog.lang:null};
   renderSubsTab();renderTimeline();
@@ -2693,7 +2799,7 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
       }
       eofRetry=false;
       const wd=w.audio.length/SR; n++; let job=null;
-      if(rms(w.audio)>0.003){
+      if(rms(w.audio)>minRms()){
         voicedN++;
         // Cada ~6 minutos con voz se vuelve a comprobar el idioma; si otro gana dos veces seguidas con claridad, se corrige
         if(recheck&&voicedN%(two?30:12)===0&&rms(w.audio)>0.01){
@@ -2780,7 +2886,7 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
 }
 
 /* --- Diagnóstico: revisa cada pieza y deja el resultado en «Detalles técnicos» --- */
-const APP_BUILD='build-46';
+const APP_BUILD='build-47';
 async function runDiag(){
   const D=$('details'); if(D)D.open=true;
   const ok=(b,t)=>glog((b?'✔ ':'✘ ')+t);
@@ -2950,6 +3056,9 @@ SP.addEventListener('click',e=>{
   if(a==='cmpstop'){if(S.cmp)S.cmp.running=false;if(A())andr('lCancel');killWorker(true,'detenido');renderSubsTab();return}
   if(a==='cmpdel'){deleteMaxModel();return}
   if(a==='cmphy'){compareHy();return}
+  if(a==='fill'){fillGaps();return}
+  if(a==='retr'){retranslate(trNow()==='hy'?'qwen':'hy');return}
+  if(a==='trv-qwen'||a==='trv-hy'){if(S.imp.running)return;const to=a.slice(4);if(S.subs.some(c=>c.nt&&c.alt))setVersion(to);else retranslate(to);return}
   if(a==='trqwen'||a==='trhy'){lsSet('rotulo:tr',a==='trhy'?'hy':'qwen');glog('traductor de «Máxima»: '+TR_NAME[trPick()]);toast('«Máxima» usará el traductor '+TR_NAME[trPick()]);renderSubsTab();return}
   if(a==='trdel'){if(S.imp.running||(S.cmp&&S.cmp.running)){toast('Espera a que termine la traducción');return}const mb=andr('lDeleteModel','hy')||0;lsSet('rotulo:tr','qwen');W.info=null;toast(mb?`Se borró el traductor especializado (${mb} MB)`:'No estaba descargado');renderSubsTab();return}
   if(a==='play'){playWithSubs();return}

@@ -3,6 +3,7 @@
 #include <jni.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include "whisper.h"
@@ -138,12 +139,20 @@ Java_co_rotulo_app_WhisperNative_nTranscribe(JNIEnv *env, jclass cls, jlong ctxp
     int n = 0; float *f = to_float(env, pcm, &n);
     // Con el detector de voz: si en todo el tramo no habla nadie, no se gasta tiempo en transcribirlo
     const float *vp = NULL; int nvp = 0; double speech = -1;
-    if (vad && g_vad && whisper_vad_detect_speech(g_vad, f, n)) {
+    // El detector depende del volumen (el modelo de voz no): a lo que suena muy bajo se le sube antes de preguntarle
+    float *lv = NULL;
+    if (vad && g_vad && n > 0) {
+        double q = 0; for (int i = 0; i < n; i++) q += f[i] * (double) f[i];
+        float r = (float) sqrt(q / n), g = r > 1e-5f && r < 0.03f ? 0.03f / r : 1.0f; if (g > 60.0f) g = 60.0f;
+        if (g > 1.0f && (lv = (float *) malloc(sizeof(float) * (size_t) n)))
+            for (int i = 0; i < n; i++) { float x = f[i] * g; lv[i] = x > 1 ? 1 : x < -1 ? -1 : x; }
+    }
+    if (vad && g_vad && whisper_vad_detect_speech(g_vad, lv ? lv : f, n)) {
         vp = whisper_vad_probs(g_vad); nvp = whisper_vad_n_probs(g_vad);
         int k = 0; for (int i = 0; i < nvp; i++) if (vp[i] >= 0.2f) k++;
         speech = k * (double) VAD_HOP / 16000.0;
         if (speech < 0.2) {
-            free(f);
+            free(f); free(lv);
             const char *none = "{\"ok\":true,\"lang\":\"\",\"segs\":[],\"sp\":0,\"skip\":true}";
             jbyteArray o = (*env)->NewByteArray(env, (jsize) strlen(none));
             (*env)->SetByteArrayRegion(env, o, 0, (jsize) strlen(none), (const jbyte *) none);
@@ -195,6 +204,11 @@ Java_co_rotulo_app_WhisperNative_nTranscribe(JNIEnv *env, jclass cls, jlong ctxp
                 for (int j = a < 0 ? 0 : a; j <= b && j < nvp; j++) if (vp[j] > m) m = vp[j];
                 snprintf(tmp, sizeof tmp, ",\"p\":%.2f", m); json_raw(&buf, &len, &cap, tmp);
             }
+            {                                                   // qué tan seguro está el modelo de lo que escribió (promedio de sus palabras)
+                double c = 0; int nc = 0, nt = whisper_full_n_tokens(ctx, i); const whisper_token eot = whisper_token_eot(ctx);
+                for (int j = 0; j < nt; j++) if (whisper_full_get_token_id(ctx, i, j) < eot) { c += whisper_full_get_token_p(ctx, i, j); nc++; }
+                if (nc) { snprintf(tmp, sizeof tmp, ",\"c\":%.2f", c / nc); json_raw(&buf, &len, &cap, tmp); }
+            }
             json_raw(&buf, &len, &cap, ",\"text\":");
             const char *st = whisper_full_get_segment_text(ctx, i);
             size_t sl = strlen(st); char *txt = (char *) malloc(ncarry + sl + 1);
@@ -209,7 +223,7 @@ Java_co_rotulo_app_WhisperNative_nTranscribe(JNIEnv *env, jclass cls, jlong ctxp
     buf[len] = 0;
     jbyteArray out = (*env)->NewByteArray(env, (jsize) len);
     (*env)->SetByteArrayRegion(env, out, 0, (jsize) len, (const jbyte *) buf);
-    free(buf); free(f);
+    free(buf); free(f); free(lv);
     (*env)->ReleaseStringUTFChars(env, jlang, lang);
     if (prompt) (*env)->ReleaseStringUTFChars(env, jprompt, prompt);
     return out;
