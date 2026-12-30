@@ -107,6 +107,9 @@ class FolderActivity : ComponentActivity() {
         text = t; textSize = size; setTextColor(color); if (bold) setTypeface(typeface, Typeface.BOLD)
     }
     private val muted = 0xFF9A9DA6.toInt()
+    private fun small(t: String, f: () -> Unit) = Button(this).apply {      // que los tres quepan en una línea en pantallas angostas
+        text = t; isAllCaps = false; textSize = 14f; maxLines = 1; minWidth = 0; minimumWidth = 0; setPadding(dp(12), 0, dp(12), 0); setOnClickListener { f() }
+    }
 
     /** Antes de mandar a la persona a Ajustes se le dice para qué es el permiso y qué alcanza. */
     private fun explain() {
@@ -143,10 +146,10 @@ class FolderActivity : ComponentActivity() {
         }
         root.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         bar = LinearLayout(this).apply { gravity = Gravity.END; setPadding(dp(10), dp(6), dp(10), dp(8)) }
-        bar.addView(Button(this).apply { text = "Cancelar"; isAllCaps = false; setOnClickListener { cancel() } })
+        bar.addView(small("Cancelar") { cancel() })
         if (saving) {
-            bar.addView(Button(this).apply { text = "Nueva carpeta"; isAllCaps = false; setOnClickListener { newFolder() } })
-            saveBtn = Button(this).apply { text = "Guardar aquí"; isAllCaps = false; setOnClickListener { here?.let { done(it) } } }
+            bar.addView(small("Nueva carpeta") { newFolder() })
+            saveBtn = small("Guardar aquí") { here?.let { done(it) } }
             bar.addView(saveBtn)
         }
         root.addView(bar)
