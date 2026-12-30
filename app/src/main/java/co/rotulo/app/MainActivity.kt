@@ -2,6 +2,7 @@ package co.rotulo.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.MutableContextWrapper
@@ -62,6 +63,8 @@ class MainActivity : ComponentActivity() {
         @Volatile var currentUri: Uri? = null
         @Volatile var currentName: String = ""
         @Volatile var currentSize: Long = -1
+        /** Carpeta del video, si se abrió con el explorador de Rótulo (para ofrecer guardar ahí mismo). */
+        @Volatile var currentDir: String = ""
         @Volatile var pendingPick: Uri? = null
         @Volatile var sharedLink: String? = null
         var pcm: PcmReader? = null
@@ -107,6 +110,88 @@ class MainActivity : ComponentActivity() {
             fileCallback?.onReceiveValue(uris)
             fileCallback = null
         }
+
+    // --- Explorador de Rótulo (muestra carpetas ocultas) ---
+    private val pickInFolders =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+            val f = res.data?.getStringExtra(FolderActivity.EXTRA_PATH)?.let { File(it) }
+            val uri = if (res.resultCode == RESULT_OK && f != null) try { Saver.uriFor(this, f) } catch (_: Exception) { null } else null
+            if (uri != null) {
+                rememberVideo(uri)
+                if (currentUri == uri) Keep.currentDir = f?.parent ?: ""
+            }
+            fileCallback?.onReceiveValue(if (uri != null) arrayOf(uri) else null)
+            fileCallback = null
+        }
+
+    private fun pickWithAndroid() {
+        // Sin filtro de tipo: así aparecen también los .mkv, .avi, .ts, .rmvb, etc. que algunos
+        // teléfonos no marcan como "video". Rótulo decide después si puede abrirlo.
+        val pick = Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+        try { pickFile.launch(Intent.createChooser(pick, "Elegir video")) }
+        catch (_: ActivityNotFoundException) { fileCallback?.onReceiveValue(null); fileCallback = null }
+    }
+
+    // --- Guardar en la carpeta que elija la persona ---
+    private val saveInFolder =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+            val j = Saver.pending; Saver.pending = null
+            val dir = res.data?.getStringExtra(FolderActivity.EXTRA_PATH)?.let { File(it) }
+            if (j != null) {
+                if (res.resultCode != RESULT_OK || dir == null) saved(Saver.cancelled(j))
+                else {
+                    val same = File(dir, j.name)
+                    if (j.src == null && same.exists()) AlertDialog.Builder(this).setTitle("Ya hay un archivo con ese nombre")
+                        .setMessage(j.name + "\n\nSi lo reemplazas, el anterior se pierde.")
+                        .setPositiveButton("Reemplazar") { _, _ -> write(j) { p -> Saver.toFolder(applicationContext, j, same, p) } }
+                        .setNegativeButton("Guardar con otro nombre") { _, _ -> write(j) { p -> Saver.toFolder(applicationContext, j, Saver.free(dir, j.name), p) } }
+                        .setOnCancelListener { saved(Saver.cancelled(j)) }.show()
+                    else write(j) { p -> Saver.toFolder(applicationContext, j, Saver.free(dir, j.name), p) }
+                }
+            }
+        }
+
+    private val saveAsDocument =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+            val j = Saver.pending; Saver.pending = null
+            val dest = res.data?.data
+            if (j != null) {
+                if (res.resultCode != RESULT_OK || dest == null) saved(Saver.cancelled(j))
+                else {
+                    try { contentResolver.takePersistableUriPermission(dest, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) { }
+                    write(j) { p -> Saver.toDocument(applicationContext, j, dest, p) }
+                }
+            }
+        }
+
+    private fun saved(o: JSONObject) { if (o.optBoolean("ok")) Downloader.moved(o.optString("id"), o.optString("uri"), o.optString("where")); current?.pushJs("__saved", o.toString()) }
+    private fun write(j: Saver.Job, work: ((Int) -> Unit) -> JSONObject) {
+        val app = applicationContext
+        WorkService.acquire(app, "Guardando " + j.name)     // un video grande puede tardar: que Android no corte la copia
+        Thread({
+            try { saved(work { pc -> current?.pushJs("__saved", JSONObject().put("id", j.id).put("progress", pc).toString()) }) }
+            finally { WorkService.release(app) }
+        }, "guardar").start()
+    }
+
+    /** Pregunta dónde guardar. Con el permiso de archivos se usa el explorador propio (ve carpetas ocultas); sin él, el de Android. */
+    fun saveAs(j: Saver.Job) = runOnUiThread {
+        Saver.pending?.let { saved(Saver.cancelled(it)) }
+        Saver.pending = j
+        if (!FolderActivity.canUse() || FolderActivity.allowed()) chooseFolder(FolderActivity.allowed())
+        else AlertDialog.Builder(this).setTitle("¿Dónde lo guardo?")
+            .setItems(arrayOf("Elegir una carpeta", "En una carpeta oculta (pide un permiso)")) { _, i -> chooseFolder(i == 1) }
+            .setOnCancelListener { Saver.pending = null; saved(Saver.cancelled(j)) }.show()
+    }
+
+    private fun chooseFolder(own: Boolean) {
+        val j = Saver.pending ?: return
+        try {
+            if (own)
+                saveInFolder.launch(Intent(this, FolderActivity::class.java).putExtra(FolderActivity.EXTRA_MODE, "dir").putExtra(FolderActivity.EXTRA_START, Keep.currentDir))
+            else saveAsDocument.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(j.mime).putExtra(Intent.EXTRA_TITLE, j.name))
+        } catch (_: ActivityNotFoundException) { Saver.pending = null; saved(JSONObject().put("id", j.id).put("ok", false).put("err", "este celular no tiene selector de carpetas")) }
+    }
 
     private val browser =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
@@ -224,18 +309,15 @@ class MainActivity : ComponentActivity() {
                     return true
                 }
                 fileCallback = callback
-                // Sin filtro de tipo: así aparecen también los .mkv, .avi, .ts, .rmvb, etc. que algunos
-                // teléfonos no marcan como "video". Rótulo decide después si puede abrirlo.
-                val pick = Intent(Intent.ACTION_GET_CONTENT)
-                    .addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType("*/*")
-                return try {
-                    pickFile.launch(Intent.createChooser(pick, "Elegir video"))
-                    true
-                } catch (_: ActivityNotFoundException) {
-                    fileCallback = null
-                    false
-                }
+                if (!FolderActivity.canUse()) { pickWithAndroid(); return true }
+                AlertDialog.Builder(this@MainActivity).setTitle("¿Dónde está el archivo?")
+                    .setItems(arrayOf("Galería o archivos", "Todas las carpetas (también las ocultas)")) { _, i ->
+                        if (i == 0) pickWithAndroid()
+                        else pickInFolders.launch(Intent(this@MainActivity, FolderActivity::class.java).putExtra(FolderActivity.EXTRA_MODE, "open"))
+                    }
+                    .setOnCancelListener { fileCallback?.onReceiveValue(null); fileCallback = null }
+                    .show()
+                return true
             }
         }
 
@@ -282,7 +364,7 @@ class MainActivity : ComponentActivity() {
         } catch (_: Exception) { }
         // Un archivo de subtítulos (.srt/.vtt) no reemplaza al video abierto: la página lo importa
         if (Regex("(?i)\\.(srt|vtt|ass|ssa|sub)$").containsMatchIn(name)) return
-        currentUri = uri
+        currentUri = uri; Keep.currentDir = ""
         currentName = name; currentSize = size
         val old = Keep.videoFd
         Keep.videoFd = try { contentResolver.openFileDescriptor(uri, "r") } catch (_: Exception) { null }

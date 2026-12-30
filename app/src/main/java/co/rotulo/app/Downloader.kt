@@ -33,6 +33,7 @@ object Downloader {
         @Volatile var line = ""
         @Volatile var title: String = label ?: url
         @Volatile var uri: String? = null
+        @Volatile var where: String? = null        // carpeta elegida, si se movió de la Galería
         @Volatile var size = 0L
         @Volatile var error: String? = null
     }
@@ -45,9 +46,12 @@ object Downloader {
     private fun json(j: Job) = JSONObject()
         .put("id", j.id).put("url", j.url).put("kind", j.kind).put("state", j.state)
         .put("progress", j.progress.toDouble()).put("line", j.line).put("title", j.title)
-        .put("uri", j.uri ?: JSONObject.NULL).put("size", j.size).put("error", j.error ?: JSONObject.NULL)
+        .put("uri", j.uri ?: JSONObject.NULL).put("where", j.where ?: JSONObject.NULL).put("size", j.size).put("error", j.error ?: JSONObject.NULL)
 
     private fun emit(j: Job) { try { listener?.invoke(json(j)) } catch (_: Exception) { } }
+
+    /** El video se movió a otra carpeta (el id del guardado es el de la descarga). */
+    fun moved(id: String, uri: String, where: String) { jobs[id]?.let { it.uri = uri; it.where = where; emit(it) } }
 
     fun list(): String = JSONArray().apply { order.mapNotNull { jobs[it] }.forEach { put(json(it)) } }.toString()
 

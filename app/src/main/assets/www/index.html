@@ -296,7 +296,7 @@ textarea{resize:vertical;min-height:58px;font-size:16px}
       <p class="sub" id="expMeta"></p>
       <video id="expVideo" controls playsinline></video>
       <div class="warn hidden" id="expWarn"></div>
-      <div class="foot"><button class="btn" data-close>Cerrar</button><button class="btn hidden" id="expShare">Compartir</button><button class="btn primary" id="expSave">Guardar video</button></div>
+      <div class="foot"><button class="btn" data-close>Cerrar</button><button class="btn hidden" id="expShare">Compartir</button><button class="btn hidden" id="expFolder">Guardar en otra carpeta…</button><button class="btn primary" id="expSave">Guardar video</button></div>
     </div>
   </div>
 </div>
@@ -752,6 +752,7 @@ $('#simple').addEventListener('click',e=>{
   if(a==='imppause'){stopImprove();return}
   if(a==='play'){playWithSubs();return}
   if(a==='srt'){saveSrt();return}
+  if(a==='srtas'){saveSrtAs();return}
 });
 setTimeout(applySimple,0);
 /* Al abrir: ¿quedó una película a medias? Android olvida el archivo si la app se cierra del todo */
@@ -1166,7 +1167,7 @@ $('#expStart').onclick=async()=>{
     w.textContent='Tu navegador solo permite grabar en formato WebM. Se reproduce en la mayoría de celulares y computadores; si una app (por ejemplo WhatsApp) no lo acepta, conviértelo a MP4.';
     let canShare=false; try{canShare=!window.RotuloAndroid&&!!navigator.canShare&&navigator.canShare({files:[new File([res.blob],res.name,{type:res.blob.type})]})}catch(e){}
     $('#expShare').classList.toggle('hidden',!canShare&&!window.RotuloAndroid);
-    $('#expSave').disabled=false; $('#expSave').textContent='Guardar video';
+    $('#expSave').disabled=false; $('#expSave').textContent='Guardar video'; $('#expFolder').classList.toggle('hidden',!canSaveAs()); $('#expFolder').disabled=false;
     showStep('expDone');
   }catch(err){
     S.exporting=false; $('#exportModal').classList.add('hidden');
@@ -1270,6 +1271,26 @@ $('#expSave').onclick=async()=>{
     setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},5000);
     toast('Descarga iniciada');btn.textContent='Descargado ✓';
   }catch(e){toast('No se pudo guardar: '+(e.message||e));btn.disabled=false;btn.textContent='Guardar video'}
+};
+/* --- Guardar en la carpeta que elija la persona (app Android). La respuesta llega cuando termina o se cancela --- */
+const canSaveAs=()=>!!(window.RotuloAndroid&&RotuloAndroid.saveTextAs);
+const SAVE={cb:null,id:''};
+function saveWait(id,start){return new Promise(res=>{if(SAVE.cb)SAVE.cb({cancelled:true});SAVE.id=id;SAVE.cb=res;if(start()===false){SAVE.cb=null;res({err:'no se encontró el archivo'})}})}
+window.__saved=e=>{
+  if(!e||e.id!==SAVE.id||!SAVE.cb)return;
+  if(e.progress!=null){toast(`Copiando a la carpeta… ${e.progress} %`);return}
+  const f=SAVE.cb;SAVE.cb=null;f(e);
+};
+function savedMsg(e,what){toast(e.ok?`${what} en ${e.where||'la carpeta que elegiste'}`:e.cancelled?'No se guardó en otra carpeta':'No se pudo guardar: '+(e.err||'error'));glog(e.ok?`guardado: ${what.toLowerCase()} en ${e.where||'la carpeta elegida'}`:e.cancelled?'guardado en otra carpeta: cancelado':'guardado en otra carpeta falló: '+e.err)}
+$('#expFolder').onclick=async()=>{
+  if(!lastResult)return;const btn=$('#expFolder');btn.disabled=true;
+  try{
+    if(!lastResult.uri){lastResult.uri=await saveAndroid(lastResult.blob,lastResult.name);if(!lastResult.uri)throw new Error('sin respuesta');$('#expSave').textContent='Guardado ✓';$('#expSave').disabled=true}
+    const r=await saveWait('exp',()=>RotuloAndroid.moveAs('exp',lastResult.uri));
+    if(r.ok)lastResult.uri=r.uri;
+    if(r.cancelled)toast('Quedó en la Galería (Movies/Rotulo)');else savedMsg(r,'Video guardado');
+  }catch(e){toast('No se pudo guardar: '+(e.message||e))}
+  btn.disabled=false;
 };
 $('#expShare').onclick=async()=>{
   if(!lastResult)return;
@@ -2886,7 +2907,7 @@ async function generateSubs(mode){            // mode: 'new' | 'resume'
 }
 
 /* --- Diagnóstico: revisa cada pieza y deja el resultado en «Detalles técnicos» --- */
-const APP_BUILD='build-47';
+const APP_BUILD='build-48';
 async function runDiag(){
   const D=$('details'); if(D)D.open=true;
   const ok=(b,t)=>glog((b?'✔ ':'✘ ')+t);
@@ -2939,6 +2960,12 @@ async function saveSrt(){
   }catch(e){toast('No se pudo guardar el .srt: '+(e.message||e))}
 }
 
+async function saveSrtAs(){
+  if(!S.subs.length)return;
+  const name=(S.name.replace(/\.[^.]+$/,'')||'video')+'.srt',left=ntLeft();
+  const r=await saveWait('srt',()=>RotuloAndroid.saveTextAs('srt',name,buildSrt()));
+  savedMsg(r,'Subtítulos guardados');if(r.ok&&left)setTimeout(()=>toast(`Ojo: ${left} frases todavía están en el idioma original`),2700);
+}
 function playWithSubs(){
   if(!S.subs.length||!A())return;
   const name=(S.name.replace(/\.[^.]+$/,'')||'video')+'.srt';
@@ -3009,7 +3036,7 @@ function renderSubsTab(){
     const st=S.subStyle, long=S.dur>20*60;
     h+=`<label class="switch"><span>Mostrar subtítulos en el video</span><input type="checkbox" data-sa="toggle" ${S.subOn?'checked':''}></label>
     ${long?`<div class="warn" style="margin-bottom:12px">Para películas lo práctico es <b>Descargar .srt</b> y abrirlo junto con la película en VLC o MX Player (con el mismo nombre del video se carga solo). Quemar los subtítulos en el video con «Exportar» tarda lo mismo que dura la película.</div>`:''}
-    <div class="row">${A()?'<button class="btn sm primary" data-sa="play">▶ Ver con subtítulos</button>':''}<button class="btn sm ${A()?'':'primary'}" data-sa="srt">Descargar .srt</button><button class="btn sm danger" data-sa="clear">Borrar subtítulos</button></div>
+    <div class="row">${A()?'<button class="btn sm primary" data-sa="play">▶ Ver con subtítulos</button>':''}<button class="btn sm ${A()?'':'primary'}" data-sa="srt">Descargar .srt</button>${canSaveAs()?'<button class="btn sm" data-sa="srtas">Guardar en otra carpeta…</button>':''}<button class="btn sm danger" data-sa="clear">Borrar subtítulos</button></div>
     ${A()?'<p class="note">«Ver con subtítulos» abre la película en VLC o MX Player con los subtítulos ya cargados. Si no tienes ninguno, instala VLC (gratis) desde Play Store.</p>':''}
     ${renderImp()}
     <div class="sect"><h4>Estilo de los subtítulos</h4>
@@ -3047,6 +3074,7 @@ SP.addEventListener('click',e=>{
   if(a==='nogen'){S.gen.confirm=false;renderSubsTab();return}
   if(a==='cancel'){S.genStop=true;killWorker();return}
   if(a==='srt'){saveSrt();return}
+  if(a==='srtas'){saveSrtAs();return}
   if(a==='sync'){autoSync();return}
   if(a==='imp'){improveSubs();return}
   if(a==='ntretry'){S.subs.forEach(c=>{if(c.nt)delete c.imp});improveSubs();return}
@@ -3148,8 +3176,8 @@ function renderDlJobs(){
     if(j.state==='running'||j.state==='starting'||j.state==='saving'){
       body=`<div class="bar"><div style="width:${pct}%"></div></div><div class="meta"><span>${esc(j.state==='saving'?'Guardando en la Galería…':j.state==='starting'?'Iniciando…':(j.line||'').replace(/^\[download\]\s*/,'').slice(0,90))}</span><button class="btn sm danger" data-dlc="${id}">Cancelar</button></div>`;
     }else if(j.state==='done'){
-      body=`<div class="ok">✓ ${j.kind==='audio'?'Audio guardado en Music/Rotulo':'Video guardado en Movies/Rotulo'} · ${(j.size/1048576||0).toFixed(1)} MB</div>
-        <div class="row" style="margin-top:8px">${j.kind==='video'?`<button class="btn sm primary" data-dlo="${id}">Abrir y generar subtítulos</button>`:''}<button class="btn sm" data-dls="${id}">Compartir</button></div>`;
+      body=`<div class="ok">✓ ${j.where!=null?`${j.kind==='audio'?'Audio':'Video'} guardado en ${esc(j.where||'la carpeta que elegiste')}`:j.kind==='audio'?'Audio guardado en Music/Rotulo':'Video guardado en Movies/Rotulo'} · ${(j.size/1048576||0).toFixed(1)} MB</div>
+        <div class="row" style="margin-top:8px">${j.kind==='video'?`<button class="btn sm primary" data-dlo="${id}">Abrir y generar subtítulos</button>`:''}<button class="btn sm" data-dls="${id}">Compartir</button>${canSaveAs()&&j.where==null?`<button class="btn sm" data-dlm="${id}">Mover a otra carpeta…</button>`:''}</div>`;
     }else if(j.state==='error'){
       body=`<div class="err">${esc(j.error||'Error desconocido')}</div><div class="row" style="margin-top:8px"><button class="btn sm" data-dlr="${id}">Reintentar</button><button class="btn sm" data-dl="update">Actualizar yt-dlp</button></div>`;
     }else if(j.state==='cancelled'){body=`<div class="note">Cancelada.</div>`}
@@ -3174,6 +3202,10 @@ $('#dlPanel').addEventListener('click',e=>{
   if(b.dataset.dlc){andr('dlCancel',b.dataset.dlc);return}
   if(b.dataset.dlr){const j=DL.jobs[b.dataset.dlr];if(j){DL.url=j.url;DL.opts.kind=j.kind||'video';renderDl()}return}
   if(b.dataset.dls){const j=DL.jobs[b.dataset.dls];if(j&&j.uri)andr('share',j.uri,j.kind==='audio'?'audio/*':'video/mp4');return}
+  if(b.dataset.dlm){
+    const id=b.dataset.dlm,j=DL.jobs[id];if(!j||!j.uri)return;
+    saveWait(id,()=>RotuloAndroid.moveAs(id,j.uri)).then(r=>{if(r.ok){j.uri=r.uri;j.where=r.where||'';renderDlJobs()}savedMsg(r,'Archivo guardado')});return;
+  }
   if(b.dataset.dlo){
     const j=DL.jobs[b.dataset.dlo]; if(!j||!j.uri)return;
     if(!andr('preparePick',j.uri)){toast('No se encontró el archivo');return}
